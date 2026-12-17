@@ -1,0 +1,214 @@
+"""Apps on a laptop that did not come from the IO Store: what Windows lists as installed for everyone.
+
+The IO Store app lists them (page "Installed"). Uninstalling one needs no admin rights: the agent runs the
+app's own silent uninstaller as SYSTEM (Windows Installer, or the quiet uninstall command the app registered).
+An IT owner decides in the panel (Settings, Installed apps):
+
+    allowed     whether people may uninstall these apps themselves at once. Off (the standard): the person
+                asks IT ("Ask IT to uninstall", a request of kind uninstall in approvals.py), IT approves in
+                Approvals, then the agent uninstalls it. Protected apps always go through IT.
+    protected   apps people can't uninstall, one per line: a part of the app's name (for example FortiClient),
+                or publisher: and the start of the publisher's name (for example publisher:Intel, for drivers)
+
+IT can uninstall any of them from the laptop's page in the panel. Every uninstall is in the activity log.
+Apps installed only for one person (not for everyone) are not listed: Windows lets the person remove those
+without admin rights.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+
+from . import audit
+from .db import Database
+
+KEY = "other_apps"
+LINES_MAX = 100
+LINE_MAX = 100
+ENTRY_KEY_RE = re.compile(r"^m(64|32):[^\\/]{1,190}$")
+DEFAULT_PROTECTED = [
+    "IO Store",
+    "Microsoft Intune",
+    "Intune Management Extension",
+    "Company Portal",
+    "Microsoft Edge",
+    "Microsoft Defender",
+    "Windows Defender",
+    "Microsoft Update Health Tools",
+    "Microsoft 365",
+    "Microsoft Office",
+    "Microsoft Teams",
+    "FortiClient",
+    "publisher:Intel",
+    "publisher:Realtek",
+    "publisher:NVIDIA",
+    "publisher:Advanced Micro Devices",
+    "publisher:Dell",
+    "publisher:HP",
+    "publisher:Lenovo",
+    "publisher:Synaptics",
+    "publisher:Qualcomm",
+]
+DEFAULT = {"allowed": False, "protected": DEFAULT_PROTECTED}
+
+
+class OtherAppsError(Exception):
+    def __init__(self, message: str, status: int = 400, code: str = "bad_request"):
+        super().__init__(message)
+        self.message, self.status, self.code = message, status, code
+
+
+def _clean(raw) -> dict:
+    out = {"allowed": DEFAULT["allowed"], "protected": list(DEFAULT["protected"])}
+    if isinstance(raw, dict):
+        if isinstance(raw.get("allowed"), bool):
+            out["allowed"] = raw["allowed"]
+        if isinstance(raw.get("protected"), list):
+            out["protected"] = [str(x) for x in raw["protected"] if isinstance(x, str) and x.strip()][:LINES_MAX]
+    return out
+
+
+def from_conn(c) -> dict:
+    row = c.execute("SELECT value FROM settings WHERE key=?", (KEY,)).fetchone()
+    try:
+        return _clean(json.loads(row[0]) if row else None)
+    except (ValueError, TypeError):
+        return _clean(None)
+
+
+def get(db: Database) -> dict:
+    with db.conn() as c:
+        return from_conn(c)
+
+
+def check(data: dict) -> dict:
+    allowed = data.get("allowed")
+    if not isinstance(allowed, bool):
+        raise OtherAppsError("Choose whether people may uninstall these apps themselves.")
+    text = data.get("protected")
+    if not isinstance(text, str):
+        raise OtherAppsError("The protected apps must be text, one per line.")
+    lines = []
+    for line in text.replace("\r\n", "\n").split("\n"):
+        line = " ".join(line.split())
+        if not line:
+            continue
+        if any(ord(ch) < 32 for ch in line) or len(line) > LINE_MAX:
+            raise OtherAppsError(f"Each line can be at most {LINE_MAX} characters.")
+        if line.lower().startswith("publisher:") and len(line.split(":", 1)[1].strip()) < 2:
+            raise OtherAppsError("After publisher: write the start of the publisher's name, for example publisher:Intel.")
+        if len(line) < 3:
+            raise OtherAppsError(f"'{line}' is too short: it would match too many apps. Write at least 3 characters.")
+        if line.lower() not in (x.lower() for x in lines):
+            lines.append(line)
+    if len(lines) > LINES_MAX:
+        raise OtherAppsError(f"At most {LINES_MAX} lines.")
+    return {"allowed": allowed, "protected": lines}
+
+
+def save(db: Database, data: dict, actor: str) -> tuple[dict, dict]:
+    new = check(data)
+    old = get(db)
+    db.set_setting(KEY, json.dumps(new, sort_keys=True), actor)
+    return old, new
+
+
+def is_protected(rules: dict, name: str, publisher: str = "") -> bool:
+    """Whether people may not uninstall this app themselves (the same test runs in the agent)."""
+    n, p = (name or "").lower(), (publisher or "").lower()
+    for line in rules.get("protected") or []:
+        line = line.strip().lower()
+        if line.startswith("publisher:"):
+            want = line.split(":", 1)[1].strip()
+            if want and p.startswith(want):
+                return True
+        elif line and line in n:
+            return True
+    return False
+
+
+def _entry(c, device_id: int, key) -> dict:
+    if not isinstance(key, str) or not ENTRY_KEY_RE.match(key):
+        raise OtherAppsError("This is not an app from the laptop's installed apps list.", 400, "bad_key")
+    r = c.execute("SELECT * FROM device_apps WHERE device_id=? AND app_key=? AND scope='machine'",
+                  (device_id, key)).fetchone()
+    if r is None:
+        raise OtherAppsError("This app is not in the laptop's list of installed apps (any more). Refresh and try "
+                             "again in a minute.", 404, "not_installed")
+    return dict(r)
+
+
+def _busy(c, device_id: int, key: str) -> bool:
+    for j in c.execute("SELECT payload FROM jobs WHERE device_id=? AND kind='uninstall' AND status IN ('queued','sent')",
+                       (device_id,)).fetchall():
+        if json.loads(j["payload"] or "{}").get("entry_key") == key:
+            return True
+    return False
+
+
+def _job(c, device_id: int, entry: dict, actor: str, person_id, request_id: int | None = None) -> int:
+    from .approvals import _new_job
+    payload = {"entry_key": entry["app_key"], "name": entry["name"], "publisher": entry["publisher"] or "",
+               "person_id": person_id, "asked_by": actor, "other": True}
+    return _new_job(c, device_id, "uninstall", payload, actor, request_id=request_id)
+
+
+def ask_uninstall(db: Database, device: dict, data: dict) -> dict:
+    """The person uninstalls an app that is not from the IO Store, in the IO Store app."""
+    from .approvals import _person_for
+    with db.tx() as c:
+        rules = from_conn(c)
+        entry = _entry(c, device["id"], data.get("key"))
+        if not rules["allowed"]:
+            raise OtherAppsError("IT uninstalls apps on this laptop for you. Ask IT.", 403, "not_allowed")
+        if is_protected(rules, entry["name"], entry["publisher"] or ""):
+            raise OtherAppsError(f"IT keeps {entry['name']} on the laptops, so it can't be uninstalled here. Ask IT "
+                                 "if you need it removed.", 403, "it_only")
+        if _busy(c, device["id"], entry["app_key"]):
+            raise OtherAppsError(f"{entry['name']} is already being uninstalled.", 409, "busy")
+        pid, _sid, _account = _person_for(c, data, device)
+        person = c.execute("SELECT display_name FROM people WHERE id=?", (pid,)).fetchone()
+        dev = c.execute("SELECT name FROM devices WHERE id=?", (device["id"],)).fetchone()
+        actor = f"{person['display_name']} (IO Store app)"
+        jid = _job(c, device["id"], entry, actor, pid)
+    audit.record(db, "STORE_UNINSTALL_ASKED", f"{person['display_name']} asked to uninstall {entry['name']} on "
+                 f"{dev['name']} (not from the IO Store)", actor=actor, device_id=device["id"], person_id=pid,
+                 details={"job_id": jid, "entry_key": entry["app_key"], "name": entry["name"],
+                          "publisher": entry["publisher"], "version": entry["version"]})
+    return {"ok": True, "job_id": jid}
+
+
+def uninstall_by_it(db: Database, device_id: int, key, actor: str) -> dict:
+    """IT uninstalls an app (not from the IO Store) from a laptop, on the laptop's page in the panel."""
+    with db.tx() as c:
+        dev = c.execute("SELECT * FROM devices WHERE id=? AND status='active'", (device_id,)).fetchone()
+        if dev is None:
+            raise OtherAppsError("This laptop does not exist or was removed.", 404)
+        entry = _entry(c, device_id, key)
+        if _busy(c, device_id, entry["app_key"]):
+            raise OtherAppsError(f"{entry['name']} is already being uninstalled.", 409, "busy")
+        jid = _job(c, device_id, entry, actor, dev["person_id"])
+    audit.record(db, "STORE_UNINSTALL_ASKED", f"{actor} asked to uninstall {entry['name']} on {dev['name']}",
+                 actor=actor, device_id=device_id, person_id=dev["person_id"],
+                 details={"job_id": jid, "entry_key": entry["app_key"], "name": entry["name"]})
+    from . import live
+    live.LIVE.device(device_id)
+    return {"ok": True, "job_id": jid}
+
+
+def busy_keys(db: Database, device_id: int) -> dict[str, str]:
+    """For the panel: which installed apps on the laptop are being uninstalled, and when the last one ended."""
+    out = {}
+    with db.conn() as c:
+        for j in c.execute("SELECT payload, status FROM jobs WHERE device_id=? AND kind='uninstall' "
+                           "AND status IN ('queued','sent')", (device_id,)).fetchall():
+            k = json.loads(j["payload"] or "{}").get("entry_key")
+            if k:
+                out[k] = "uninstalling"
+    return out
+
+
+def describe(rules: dict) -> str:
+    return (("people may uninstall apps installed for everyone" if rules["allowed"] else "only IT uninstalls apps")
+            + f"; {len(rules['protected'])} protected (one per line)")

@@ -1,0 +1,203 @@
+// The side panel: a laptop, a person or an IO Store app's history, without leaving the list.
+// On the lists (Overview, Approvals, Users, Devices, Activity, Alerts) a click on a laptop or a person opens a short
+// summary on the right; "Open the full page" goes on. Ctrl-click or a middle click still opens the full page.
+import { useEffect, useRef, useState } from "react";
+import type { ReactNode } from "react";
+import { api } from "../lib/api";
+import { initialsOf, minutesAgo, secText, when } from "../lib/format";
+import { Icon } from "../lib/icons";
+import type { DrawerKind } from "../lib/panel";
+import type { Health, IntuneInfo } from "../lib/types";
+import { Fact, HealthFacts, IntuneFacts, LaptopTag, StatusDot } from "../lib/ui";
+
+interface Who { display_name?: string; name?: string; account?: string; upn?: string }
+interface DeviceDrawerData {
+  id: number; name: string; model?: string | null; online?: boolean; offline_text?: string | null;
+  signed_in?: Who | null; person?: (Who & { id?: number }) | null;
+  admin_session?: { ends_utc: string } | null; problems?: string[];
+  health?: Health | null; intune?: IntuneInfo | null;
+  os_version?: string | null; agent_version?: string | null; serial?: string | null;
+}
+interface PersonDrawerData {
+  id: number; name: string; upn?: string; job_title?: string | null; department?: string | null;
+  admin?: { state: string; text?: string } | null; account_enabled?: boolean | null;
+  admin_time_allowed?: boolean; admin_today?: { used: number; limit: number } | null;
+  waiting?: { id: number; text: string; created_utc: string }[];
+  devices?: { id: number; name: string; model?: string | null; online?: boolean; offline_text?: string | null }[];
+}
+interface HistoryRow {
+  kind: string; status: string; device: string; created_utc: string; finished_utc?: string | null;
+  person?: string | null; by?: string | null; waited: number | null; ran: number | null;
+  waiting?: { programs?: string[]; since: string } | null; steps_text?: string | null;
+  problem?: { why: string; fix: string; docs?: string | null } | null; result?: string | null;
+  output?: string | null; command?: string | null; code_hex?: string | null; exit_code?: number | null;
+}
+interface HistoryData {
+  app?: { id: number; name: string; source: string; winget_id?: string | null; scope?: string; stage_note?: string | null };
+  rows?: HistoryRow[];
+}
+
+function DrawerHead({ title, sub, href, linkText, onClose }: {
+  title: ReactNode; sub?: string; href: string; linkText: string; onClose(): void;
+}) {
+  return (
+    <div className="dhead">
+      <div style={{ minWidth: "0" }}><h2 id="drawerTitle">{title}</h2>{sub ? <div className="small">{sub}</div> : null}</div>
+      <button type="button" className="btn quiet small dclose" aria-label="Close" onClick={onClose}><Icon name="x" size={16} /></button>
+      <a className="btn primary dopen" href={href} onClick={onClose}>{linkText}<Icon name="chev" size={14} /></a>
+    </div>
+  );
+}
+
+function DeviceDrawer({ d, onClose }: { d: DeviceDrawerData; onClose(): void }) {
+  const who = d.signed_in || d.person;
+  const pid = (d.person && d.person.id) || null;
+  return (
+    <>
+      <DrawerHead title={d.name} sub={[d.model, d.online ? "Online" : d.offline_text].filter(Boolean).join(", ")}
+        href={"#/device/" + d.id} linkText="Open the laptop page" onClose={onClose} />
+      <div className="dstate">
+        <StatusDot online={d.online} offlineText={d.offline_text || "Offline"} />
+        {d.admin_session ? <span className="dot warn">{"Admin time on, until " + when(d.admin_session.ends_utc)}</span> : null}
+        {(d.problems || []).map((pr, i) => <span key={i} className="dot bad">{pr}</span>)}
+      </div>
+      {who ? (
+        <div className="dsec"><h3>{d.signed_in ? "Signed in now" : "Usually used by"}</h3>
+          {pid ? (
+            <a href={"#/person/" + pid} className="who" data-drawer="person" data-id={pid}>
+              <span className="av2">{initialsOf(who.display_name || who.name || "?")}</span>
+              <span><b>{who.display_name || who.name || who.account}</b><span className="small">{who.upn || ""}</span></span>
+            </a>
+          ) : <span>{who.display_name || who.account || who.upn}</span>}
+        </div>
+      ) : null}
+      <div className="dsec"><h3>Health</h3><HealthFacts dv={d} /></div>
+      {d.intune ? <div className="dsec"><h3>Intune</h3><IntuneFacts i={d.intune} /></div> : null}
+    </>
+  );
+}
+
+/** an IO Store app's last installs and uninstalls: where the time went, and for a failure why and what to do */
+function AppHistory({ d, onClose }: { d: HistoryData; onClose(): void }) {
+  const a = d.app || { id: 0, name: "", source: "" };
+  const rows = d.rows || [];
+  return (
+    <>
+      <DrawerHead title={a.name + ": history"} sub={(a.source === "winget" ? "winget " + a.winget_id : "Installer file") + ", " +
+        (a.scope === "user" ? "only for the person who asks" : "for everyone on the laptop")}
+        href={"#/store?app=" + a.id} linkText="Open in IO Store" onClose={onClose} />
+      {a.stage_note ? <div className="card note warn">{a.stage_note}</div> : null}
+      {!rows.length ? <div className="empty">Not installed or uninstalled on a laptop yet.</div> : rows.map((r, i) => {
+        const inst = r.kind === "install";
+        const state = r.status === "done" ? (inst ? "Installed" : "Uninstalled") : r.status === "failed" ? (inst ? "Did not install" : "Not uninstalled")
+          : r.status === "cancelled" ? "Not picked up in time" : r.waiting ? "Update waits until the app is closed" : inst ? "Installing..." : "Uninstalling...";
+        const dot = r.status === "done" ? "dot" : r.status === "failed" ? "dot bad" : "dot warn";
+        const exit = r.code_hex ? "Exit code " + r.code_hex
+          : (r.exit_code !== null && r.exit_code !== undefined ? "Exit code " + r.exit_code : "");
+        return (
+          <div key={i} className="dsec hist">
+            <h3><span className={dot}>{state + " on " + r.device}</span></h3>
+            <div className="facts two">
+              <Fact k="When">{when(r.finished_utc || r.created_utc)}</Fact>
+              <Fact k={inst ? "For" : "Asked by"}>{r.person || r.by || "Not known"}</Fact>
+              <Fact k="Waited for the laptop">{r.waited === null ? "Not yet" : secText(r.waited)}</Fact>
+              <Fact k="Took">{r.ran === null ? "Not yet" : secText(r.ran)}</Fact>
+              {r.waiting ? <Fact k="Open on the laptop">{(r.waiting.programs || []).join(", ") || "winget says it is in use"}</Fact> : null}
+              {r.waiting ? <Fact k="Waiting since">{when(r.waiting.since)}</Fact> : null}
+            </div>
+            {r.steps_text ? <span className="small" style={{ display: "block", marginTop: "6px" }}>{"Steps: " + r.steps_text}</span> : null}
+            {r.problem ? (
+              <div className="card note bad" style={{ marginTop: "10px" }}>
+                <b>Why: </b>{r.problem.why}<br /><b>What to do: </b>{r.problem.fix}
+                {r.problem.docs ? <span style={{ display: "block", marginTop: "4px" }}>
+                  <a href={r.problem.docs} target="_blank" rel="noopener">Microsoft&apos;s list of winget codes</a></span> : null}
+              </div>
+            ) : r.status !== "done" && r.result ? <span className="small" style={{ display: "block" }}>{r.result}</span> : null}
+            {r.output || r.command || r.code_hex || r.exit_code !== null ? (
+              <details className="techbox"><summary>What the laptop said</summary>
+                <div className="small" style={{ margin: "6px 0" }}>{[r.result, exit].filter(Boolean).join(". ")}</div>
+                {r.command ? <code className="code cmd">{r.command}</code> : null}
+                {r.output ? <pre className="code out">{r.output}</pre> : null}
+              </details>
+            ) : null}
+          </div>
+        );
+      })}
+    </>
+  );
+}
+
+function PersonDrawer({ p, onClose }: { p: PersonDrawerData; onClose(): void }) {
+  const t = p.admin_today;
+  const laps = p.devices || [];
+  return (
+    <>
+      <DrawerHead title={p.name} sub={[p.upn, p.job_title, p.department].filter(Boolean).join(", ")}
+        href={"#/person/" + p.id} linkText="Open the person page" onClose={onClose} />
+      <div className="dstate">
+        {p.admin ? <span className={"dot" + (p.admin.state === "active" ? " warn" : p.admin.state === "waiting" ? " warn" : " off")}>
+          {p.admin.text || ""}</span> : null}
+        {p.account_enabled === false ? <span className="dot bad">Account turned off in Microsoft 365</span> : null}
+      </div>
+      <div className="dsec"><h3>Admin time</h3>
+        <div className="facts two">
+          <Fact k="Allowed">{p.admin_time_allowed === false ? <span className="dot bad">Turned off for this person</span>
+            : <span className="dot">Yes</span>}</Fact>
+          <Fact k="Asked today">{t ? t.used + " of " + t.limit : "Not known"}</Fact>
+        </div>
+      </div>
+      {p.waiting && p.waiting.length ? (
+        <div className="dsec"><h3>Waiting for you</h3>
+          <div className="countlist">
+            {p.waiting.map((w) => (
+              <a key={w.id} className="countrow" href={"#/approvals?r=" + w.id} onClick={onClose}>
+                <span>{w.text}</span><span className="small">{minutesAgo(w.created_utc)}</span></a>
+            ))}
+          </div>
+        </div>
+      ) : null}
+      {laps.length ? (
+        <div className="dsec"><h3>{laps.length === 1 ? "Laptop" : "Laptops"}</h3>
+          <div className="countlist">
+            {laps.map((dv) => (
+              <a key={dv.id} className="countrow" href={"#/device/" + dv.id} data-drawer="device" data-id={dv.id}>
+                <span><LaptopTag name={dv.name} />{dv.model ? <span className="small">{" " + dv.model}</span> : null}</span>
+                <StatusDot online={dv.online} offlineText={dv.offline_text || "Offline"} />
+              </a>
+            ))}
+          </div>
+        </div>
+      ) : null}
+    </>
+  );
+}
+
+export function Drawer({ kind, id, onClose }: { kind: DrawerKind; id: number; onClose(): void }) {
+  const [data, setData] = useState<unknown>(null);
+  const [error, setError] = useState("");
+  const box = useRef<HTMLElement>(null);
+  useEffect(() => {
+    let alive = true;
+    setData(null);
+    setError("");
+    const url = kind === "device" ? "/api/admin/devices/" + id : kind === "apphistory" ? "/api/admin/store/apps/" + id + "/history"
+      : "/api/admin/people/" + id;
+    api<unknown>("GET", url).then((d) => { if (alive) setData(d); })
+      .catch((e: unknown) => { if (alive) setError(e instanceof Error ? e.message : String(e)); });
+    if (box.current) box.current.focus();
+    return () => { alive = false; };
+  }, [kind, id]);
+  let body: ReactNode = <div className="empty">Loading...</div>;
+  if (error) body = <div className="empty">{error}</div>;
+  else if (data) {
+    if (kind === "device") body = <DeviceDrawer d={data as DeviceDrawerData} onClose={onClose} />;
+    else if (kind === "apphistory") body = <AppHistory d={data as HistoryData} onClose={onClose} />;
+    else body = <PersonDrawer p={data as PersonDrawerData} onClose={onClose} />;
+  }
+  return (
+    <div className="drawerwrap">
+      <div className="drawerbg" onClick={onClose} />
+      <aside ref={box} className="drawer" role="dialog" aria-modal="true" aria-labelledby="drawerTitle" tabIndex={-1}>{body}</aside>
+    </div>
+  );
+}

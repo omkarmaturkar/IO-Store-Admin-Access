@@ -1,0 +1,273 @@
+"""What the admin panel shows about laptops and the whole picture (read only).
+
+People (users) are in people.py; this file has the Devices and Overview pages. A laptop
+can come from the agent (it reports itself) and from Intune (read with Microsoft Graph);
+both are shown as one laptop when the serial number or the name matches.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+from collections import Counter
+
+from . import audit, people
+from .db import Database, now_utc
+
+
+def _flags(h: dict) -> dict:
+    def on(part):
+        v = h.get(part)
+        return None if not isinstance(v, dict) or v.get("on") is None else bool(v["on"])
+    return {"defender": on("defender"), "bitlocker": on("bitlocker"), "firewall": on("firewall")}
+
+
+def _problems(h: dict) -> list[str]:
+    """Short words for what is wrong on a laptop (empty when all is well)."""
+    out = [k.capitalize() if k != "bitlocker" else "BitLocker" for k, v in _flags(h).items() if v is False]
+    out = [x + " off" for x in out]
+    if h.get("extra_admins"):
+        out.append("extra admin")
+    if h.get("local_accounts_new"):
+        out.append("new local account")
+    return out
+
+
+COMPLIANCE_TEXT = {"compliant": "Compliant", "noncompliant": "Not compliant", "inGracePeriod": "In grace period",
+                   "conflict": "Conflict", "error": "Error", "unknown": "Not checked yet",
+                   "configManager": "Managed by Configuration Manager"}
+
+
+def _windows_from_build(os_version: str | None) -> str:
+    m = re.match(r"^10\.0\.(\d+)(?:\.(\d+))?", os_version or "")
+    if not m:
+        return os_version or ""
+    build = int(m.group(1))
+    return f"{'11' if build >= 22000 else '10'} (build {build}{'.' + m.group(2) if m.group(2) else ''})"
+
+
+def _intune_info(i: dict | None) -> dict | None:
+    if not i:
+        return None
+    return {
+        "id": i["id"], "name": i["name"], "compliance": i["compliance"],
+        "compliance_text": COMPLIANCE_TEXT.get(i["compliance"] or "", i["compliance"] or "Not known"),
+        "last_sync_utc": i["last_sync_utc"], "enrolled_utc": i["enrolled_utc"], "ownership": i["ownership"],
+        "encrypted": None if i["encrypted"] is None else bool(i["encrypted"]),
+        "storage_total_gb": i["storage_total_gb"], "storage_free_gb": i["storage_free_gb"],
+        "upn": i["upn"], "user_name": i["user_name"], "entra_device_id": i["entra_device_id"],
+        "os_version": i["os_version"], "windows": _windows_from_build(i["os_version"]), "serial": i["serial"],
+        "manufacturer": i["manufacturer"], "model": i["model"], "gone_utc": i["gone_utc"],
+    }
+
+
+def _intune_row(i: dict, person: dict | None) -> dict:
+    maker = re.sub(r"\s+(Inc\.?|Corporation|Corp\.?)$", "", i["manufacturer"] or "", flags=re.I)
+    model = i["model"] or ""
+    full = model if not maker or model.lower().startswith(maker.lower()) else f"{maker} {model}"
+    return {
+        "id": i["id"], "kind": "intune", "name": i["name"], "model": full.strip(), "serial": i["serial"] or "",
+        "windows": _windows_from_build(i["os_version"]), "agent_version": "", "status": "no_agent",
+        "person": person, "online": False, "offline_text": "Agent not installed", "last_seen_utc": None,
+        "registered_utc": None, "flags": {"defender": None, "bitlocker": None, "firewall": None},
+        "problems": [], "extra_admins": [], "signed_in": None, "disk_free_gb": i["storage_free_gb"],
+        "disk_total_gb": i["storage_total_gb"], "intune": _intune_info(i),
+    }
+
+
+def _device_row(d: dict, person: dict | None) -> dict:
+    h = people._health(d.get("health_json"))
+    online = people._online(d.get("last_seen_utc"))
+    signed = h.get("signed_in") if isinstance(h.get("signed_in"), dict) else None
+    return {
+        "id": d["id"], "kind": "agent", "name": d["name"], "model": d.get("model") or h.get("model") or "",
+        "serial": d.get("serial") or "", "windows": h.get("windows") or d.get("os_version") or "",
+        "agent_version": d.get("agent_version") or "", "status": d["status"],
+        "person": person, "online": online if d["status"] == "active" else False,
+        "offline_text": None if online else ("Offline " + people._ago_text(d.get("last_seen_utc"))
+                                             if d.get("last_seen_utc") else "Never reported"),
+        "last_seen_utc": d.get("last_seen_utc"), "registered_utc": d.get("registered_utc"),
+        "flags": _flags(h), "problems": _problems(h),
+        "extra_admins": h.get("extra_admins") or [], "signed_in": signed,
+        "disk_free_gb": h.get("disk_free_gb"), "disk_total_gb": h.get("disk_total_gb"),
+    }
+
+
+# --------------------------------------------------------------------------- Devices page
+DEVICE_FILTERS = ("all", "online", "offline", "problems", "admins", "no_agent", "noncompliant", "removed")
+
+
+def _all_devices(c) -> list[dict]:
+    persons = {r["id"]: {"id": r["id"], "name": r["display_name"], "upn": r["upn"]}
+               for r in c.execute("SELECT id, display_name, upn FROM people")}
+    intune = [dict(r) for r in c.execute("SELECT * FROM intune_devices WHERE gone_utc IS NULL")]
+    by_device = {i["device_id"]: i for i in intune if i["device_id"]}
+    rows = []
+    for d in c.execute("SELECT * FROM devices"):
+        d = dict(d)
+        row = _device_row(d, persons.get(d["person_id"]))
+        row["intune"] = _intune_info(by_device.get(d["id"])) if d["status"] == "active" else None
+        rows.append(row)
+    for i in intune:
+        if not i["device_id"]:
+            rows.append(_intune_row(i, persons.get(i["person_id"])))
+    return rows
+
+
+def _is(row: dict, f: str) -> bool:
+    live = row["status"] == "active"
+    if f == "all":
+        return live or row["kind"] == "intune"
+    if f == "online":
+        return live and row["online"]
+    if f == "offline":
+        return live and not row["online"]
+    if f == "problems":
+        return live and bool(row["problems"])
+    if f == "admins":
+        return live and bool(row["extra_admins"])
+    if f == "no_agent":
+        return row["kind"] == "intune"
+    if f == "noncompliant":
+        return (live or row["kind"] == "intune") and (row.get("intune") or {}).get("compliance") == "noncompliant"
+    if f == "removed":
+        return row["kind"] == "agent" and not live
+    return False
+
+
+def devices_list(db: Database, filter_: str = "all", q: str = "", limit: int = 100, offset: int = 0) -> dict:
+    filter_ = filter_ if filter_ in DEVICE_FILTERS else "all"
+    q = (q or "").strip().lower()[:100]
+    with db.conn() as c:
+        rows = _all_devices(c)
+    counts = {f: sum(1 for r in rows if _is(r, f)) for f in DEVICE_FILTERS}
+    rows = [r for r in rows if _is(r, filter_)]
+    if q:
+        rows = [r for r in rows if q in r["name"].lower() or q in r["model"].lower() or q in r["serial"].lower()
+                or (r["person"] and (q in r["person"]["name"].lower() or q in r["person"]["upn"].lower()))]
+    rows.sort(key=lambda r: (not r["problems"], not r["online"], r["kind"] != "agent", r["name"]))
+    total = len(rows)
+    limit = max(1, min(int(limit), 500))
+    offset = max(0, int(offset))
+    return {"total": total, "offset": offset, "limit": limit, "counts": counts, "rows": rows[offset:offset + limit]}
+
+
+def intune_device_detail(db: Database, intune_row_id: int) -> dict | None:
+    with db.conn() as c:
+        i = c.execute("SELECT * FROM intune_devices WHERE id=?", (intune_row_id,)).fetchone()
+        if not i:
+            return None
+        i = dict(i)
+        p = c.execute("SELECT id, display_name, upn FROM people WHERE id=?", (i["person_id"],)).fetchone() \
+            if i["person_id"] else None
+    person = {"id": p["id"], "name": p["display_name"], "upn": p["upn"]} if p else None
+    row = _intune_row(i, person)
+    row["agent_device_id"] = i["device_id"]
+    return row
+
+
+def _member_kind(m: dict, baseline: set, signed_sid: str, extra: set) -> tuple[str, str]:
+    """(kind, words) for one member of the Administrators group."""
+    sid, name = m.get("sid", ""), m.get("name", "")
+    if sid.startswith("S-1-5-21-") and sid.endswith("-500"):
+        return "builtin", "The built-in Administrator account of Windows"
+    if sid.startswith("S-1-12-1-") and name == sid:
+        return "entra", "An Entra ID role (Global Administrator or Device Administrator)"
+    if signed_sid and sid == signed_sid:
+        return "user", "The person using this laptop"
+    if name in extra or sid not in baseline:
+        return "added", "Added after the agent started"
+    return "earlier", "Was already there when the agent started"
+
+
+def device_detail(db: Database, device_id: int) -> dict | None:
+    with db.conn() as c:
+        d = c.execute("SELECT * FROM devices WHERE id=?", (device_id,)).fetchone()
+        if not d:
+            return None
+        d = dict(d)
+        p = c.execute("SELECT id, display_name, upn FROM people WHERE id=?", (d["person_id"],)).fetchone() \
+            if d["person_id"] else None
+        apps_n = c.execute("SELECT COUNT(*) FROM device_apps WHERE device_id=?", (device_id,)).fetchone()[0]
+        intune = c.execute("SELECT * FROM intune_devices WHERE device_id=? AND gone_utc IS NULL", (device_id,)).fetchone()
+        session = c.execute("SELECT * FROM admin_sessions WHERE device_id=? AND ended_utc IS NULL AND ends_utc > ? "
+                            "ORDER BY started_utc DESC LIMIT 1", (device_id, now_utc())).fetchone()
+    person = {"id": p["id"], "name": p["display_name"], "upn": p["upn"]} if p else None
+    row = _device_row(d, person)
+    h = people._health(d["health_json"])
+    baseline = json.loads(d.get("baseline_json") or "{}")
+    signed = h.get("signed_in") if isinstance(h.get("signed_in"), dict) else {}
+    extra = set(h.get("extra_admins") or [])
+    admins = []
+    for m in h.get("admins") or []:
+        if isinstance(m, dict):
+            kind, words = _member_kind(m, set(baseline.get("admins", [])), (signed or {}).get("sid", ""), extra)
+            admins.append({"name": m.get("name"), "sid": m.get("sid"), "kind": kind, "text": words,
+                           "flag": m.get("name") in extra})
+    new_accounts = {a.lower() for a in h.get("local_accounts_new") or []}
+    accounts = [{"name": a.get("name"), "enabled": a.get("enabled"),
+                 "new": str(a.get("name", "")).lower() in new_accounts}
+                for a in h.get("local_accounts") or [] if isinstance(a, dict)]
+    row.update({
+        "intune": _intune_info(dict(intune)) if intune else None,
+        "health": h, "admins": admins, "accounts": accounts, "last_ip": d.get("last_ip"),
+        "os_version": d.get("os_version"), "apps_count": apps_n,
+        "baseline_utc": baseline.get("admins_utc"),
+        "admin_session": ({"id": session["id"], "started_utc": session["started_utc"], "ends_utc": session["ends_utc"]}
+                          if session else None),
+        "store_tester": bool(d.get("store_tester")),
+    })
+    return row
+
+
+def device_apps(db: Database, device_id: int, q: str = "", limit: int = 1000) -> dict:
+    q = (q or "").strip()[:100]
+    args: list = [device_id]
+    where = "device_id=?"
+    if q:
+        where += " AND (name LIKE ? OR publisher LIKE ?)"
+        args += [f"%{q}%", f"%{q}%"]
+    with db.conn() as c:
+        total = c.execute(f"SELECT COUNT(*) FROM device_apps WHERE {where}", args).fetchone()[0]
+        rows = c.execute(f"SELECT * FROM device_apps WHERE {where} "
+                         "ORDER BY COALESCE(install_date, '') DESC, first_seen_utc DESC, name LIMIT ?",
+                         args + [max(1, min(int(limit), 2000))]).fetchall()
+    from . import iconbank, otherapps
+    busy = otherapps.busy_keys(db, device_id)
+    with db.conn() as c:
+        icons = iconbank.for_names(c, [r["name"] for r in rows])
+    return {"total": total, "rows": [{
+        "key": r["app_key"], "busy": busy.get(r["app_key"]), "icon_sha256": iconbank.icon_of(icons, r["name"]),
+        "name": r["name"], "version": r["version"], "publisher": r["publisher"], "install_date": r["install_date"],
+        "first_seen_utc": r["first_seen_utc"], "scope": r["scope"], "source": r["source"],
+        "source_text": people.SOURCE_TEXT.get(r["source"], r["source"]),
+    } for r in rows]}
+
+
+# --------------------------------------------------------------------------- Overview page
+OVERVIEW_PROBLEMS = 6     # laptops listed under "Need a look" (the page links to all of them)
+OVERVIEW_RECENT = 30      # events sent; the page shows as many as fit beside the other cards
+
+
+def overview(db: Database, graph_settings: dict | None = None) -> dict:
+    s = people.summary(db)
+    with db.conn() as c:
+        every = _all_devices(c)
+    counts = {f: sum(1 for r in every if _is(r, f)) for f in DEVICE_FILTERS}
+    rows = [r for r in every if _is(r, "all")]          # every laptop, not only the first page of the list
+    agents = [r for r in rows if r["kind"] == "agent"]
+    versions = Counter(r["agent_version"] or "?" for r in agents)
+    problem_rows = sorted((r for r in rows if r["problems"]), key=lambda r: (not r["online"], r["name"]))
+    g = graph_settings or {}
+    return {
+        "summary": s, "device_counts": counts,
+        "agent_versions": [{"version": v, "count": n} for v, n in versions.most_common()],
+        "problem_devices": [{"id": r["id"], "name": r["name"], "problems": r["problems"],
+                             "person": r["person"]} for r in problem_rows[:OVERVIEW_PROBLEMS]],
+        "intune": {"configured": bool(g.get("configured")), "last_sync_utc": g.get("last_sync_utc"),
+                   "last_error": g.get("last_error"), "last_error_utc": g.get("last_error_utc"),
+                   "error_since_utc": g.get("error_since_utc"),
+                   "next_try_utc": g.get("next_try_utc"),
+                   "sync_minutes": g.get("sync_minutes")},
+        "recent": audit.list_events(db, limit=OVERVIEW_RECENT, laptops_only=True),
+    }
