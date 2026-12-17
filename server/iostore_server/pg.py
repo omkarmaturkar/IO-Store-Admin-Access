@@ -471,6 +471,23 @@ def create_database(target: PgTarget) -> bool:
     return True
 
 
+def rename_database(c, old: str, new: str, tries: int = 40) -> None:
+    """Rename a database (c: an autocommit connection to the postgres database). Its other connections are ended
+    first; pg_terminate_backend does not wait for them to close, so a rename that finds one still closing
+    (55006, "being accessed by other users") is tried again, for up to about 10 seconds."""
+    import time
+    for i in range(tries):
+        c.execute("SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname=%s AND pid <> pg_backend_pid()",
+                  (old,))
+        try:
+            c.execute(f'ALTER DATABASE "{old}" RENAME TO "{new}"')
+            return
+        except Exception as exc:  # noqa: BLE001 - only "in use" is waited for
+            if getattr(exc, "sqlstate", "") != "55006" or i == tries - 1:
+                raise
+            time.sleep(0.25)
+
+
 def drop_database(target: PgTarget) -> None:
     if not re.fullmatch(r"[a-z_][a-z0-9_]{0,62}", target.dbname) or target.dbname in ("postgres", "template0",
                                                                                          "template1"):

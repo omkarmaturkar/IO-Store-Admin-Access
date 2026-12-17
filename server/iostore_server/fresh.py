@@ -113,14 +113,11 @@ def _fresh_pg(src: Database, stamp: str) -> str:
         forget_pool(new)
         forget_pool(cur)
         with cur.connect(dbname="postgres") as c:
-            mine = "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname=%s AND pid <> pg_backend_pid()"
-            c.execute(mine, (cur.dbname,))
-            c.execute(f'ALTER DATABASE "{cur.dbname}" RENAME TO "{kept}"')
+            pg.rename_database(c, cur.dbname, kept)
             try:
-                c.execute(mine, (new.dbname,))
-                c.execute(f'ALTER DATABASE "{new.dbname}" RENAME TO "{cur.dbname}"')
+                pg.rename_database(c, new.dbname, cur.dbname)
             except Exception:
-                c.execute(f'ALTER DATABASE "{kept}" RENAME TO "{cur.dbname}"')
+                pg.rename_database(c, kept, cur.dbname)
                 raise
     except BaseException:
         forget_pool(new)

@@ -223,6 +223,47 @@ def _winget_install(exe: str, winget_id: str, extra_args: str, timeout: int, pro
     return res
 
 
+_SYSTEM_TASK_XML = """<?xml version="1.0" encoding="UTF-16"?>
+<Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
+  <RegistrationInfo>
+    <Description>IO Store: one command as SYSTEM, removed when it has run (only on the PC where IO Store is built)</Description>
+  </RegistrationInfo>
+  <Principals>
+    <Principal id="Author">
+      <UserId>S-1-5-18</UserId>
+      <RunLevel>HighestAvailable</RunLevel>
+    </Principal>
+  </Principals>
+  <Settings>
+    <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>
+    <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>
+    <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>
+    <AllowHardTerminate>true</AllowHardTerminate>
+    <StartWhenAvailable>false</StartWhenAvailable>
+    <RunOnlyIfNetworkAvailable>false</RunOnlyIfNetworkAvailable>
+    <AllowStartOnDemand>true</AllowStartOnDemand>
+    <Enabled>true</Enabled>
+    <Hidden>false</Hidden>
+    <RunOnlyIfIdle>false</RunOnlyIfIdle>
+    <WakeToRun>false</WakeToRun>
+    <ExecutionTimeLimit>PT0S</ExecutionTimeLimit>
+    <Priority>6</Priority>
+  </Settings>
+  <Actions Context="Author">
+    <Exec>
+      <Command>cmd.exe</Command>
+      <Arguments>{script}</Arguments>
+    </Exec>
+  </Actions>
+</Task>
+"""
+
+
+def _xml_escape(text: str) -> str:
+    from xml.sax.saxutils import escape
+    return escape(text)
+
+
 def run_as_system(cmd: list[str], timeout: int) -> tuple[int, str]:
     """Run a command as SYSTEM and wait for it (the agent on employee laptops is SYSTEM already; on the PC where IO
     Store is built it runs as a person, so this uses a one-time Windows scheduled task that runs as SYSTEM). The
@@ -236,11 +277,11 @@ def run_as_system(cmd: list[str], timeout: int) -> tuple[int, str]:
         f.write(f'@echo off\r\n{line} > "{out}" 2>&1\r\necho %ERRORLEVEL% > "{done}"\r\n')
     name = "IOStore-AsSystem-" + os.path.basename(folder)[-8:]
     try:
-        # a start time in the past (it never starts by itself; /Run starts it); no date, whose form depends on the
-        # language of Windows
-        code, text = _run(["schtasks", "/Create", "/TN", name, "/RU", "SYSTEM", "/SC", "ONCE", "/ST", "00:00",
-                           "/TR", f'cmd.exe /c "{script}"', "/RL", "HIGHEST", "/F"], 60)
-        if code != 0:
+        # made from Task Scheduler XML: no trigger (/Run starts it), and it also starts on battery (a task made with
+        # schtasks /SC does not start while a laptop runs on battery, so the command would never run)
+        from . import backstop
+        ok, text = backstop.task_set(name, _SYSTEM_TASK_XML.format(script=_xml_escape(f'/c "{script}"')))
+        if not ok:
             return -1, "The program could not be started as SYSTEM: " + text[-300:]
         _run(["schtasks", "/Run", "/TN", name], 60)
         end = time.monotonic() + timeout

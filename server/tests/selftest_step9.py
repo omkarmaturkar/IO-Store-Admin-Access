@@ -810,9 +810,12 @@ def laptop(args) -> int:
         ok, text = winact.backstop_task_set(backstop.task_xml(when, tmp))
         check("The second clean-up's task is made in Windows (as SYSTEM, from Task Scheduler XML)", ok, text[-200:])
         check("Windows has it", winact.backstop_task_exists())
-        code, out = winact._run(["schtasks", "/Query", "/TN", backstop.TASK_NAME, "/XML"], 30)
-        check("It runs as SYSTEM, at the time given, and starts the agent's backstop",
-              code == 0 and "S-1-5-18" in out and when.strftime("%Y-%m-%dT%H:%M") in out, out[-200:])
+        code, out = winact._run(["schtasks", "/Query", "/TN", backstop.TASK_NAME, "/XML"], 30, keep=400)
+        check("It runs as SYSTEM, at the time given, even on battery, and starts the agent's backstop",
+              code == 0 and ("S-1-5-18" in out or "<UserId>SYSTEM</UserId>" in out)
+              and when.strftime("%Y-%m-%dT%H:%M") in out and "iostore_agent backstop" in out
+              and "<DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>" in out,
+              " ".join(x.strip() for x in out.splitlines() if "UserId" in x or "StartBoundary" in x or "Batter" in x)[:250])
         r = subprocess.run([sys.executable, "-B", "-m", "iostore_agent", "backstop", "--data", str(tmp)],
                            cwd=args.agent_src, capture_output=True, text=True, timeout=120)
         check("Run by hand with no admin time: it does nothing and removes its task", r.returncode == 0 and "INFO" in r.stdout
