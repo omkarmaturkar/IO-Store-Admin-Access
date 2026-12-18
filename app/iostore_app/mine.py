@@ -94,34 +94,41 @@ def uninstall(key: str, log) -> dict:
     """Uninstall the entry as the person. Answers like the agent: {"ok", "error"|"message", "code"}."""
     m = KEY_RE.match(str(key or ""))
     if not m:
+        log.warning("Not uninstalling %s: it is not an app in the person's own profile", str(key or "")[:120])
         return {"ok": False, "error": "This is not an app in your own profile.", "code": "bad_key"}
     if m.group(1).lower() != my_sid().lower():
+        log.warning("Not uninstalling %s: it belongs to another person on this laptop", key)
         return {"ok": False, "error": "This app belongs to another person on this laptop.", "code": "not_mine"}
     sub = m.group(2)
     if sub.lower().startswith("pkg:"):
         return uninstall_package(sub[len("pkg:"):], log)
     v = _values(sub)
     if v is None or not v.get("DisplayName"):
+        log.info("%s: it was not installed in the person's own profile any more", sub)
         return {"ok": True, "message": "It was not installed any more."}
     name = str(v["DisplayName"])[:200]
     cmd, how = command(sub, v)
     if not cmd:
+        log.warning("Not uninstalling %s: it has no uninstall command", name)
         return {"ok": False, "error": f"{name} has no uninstaller. Ask IT.", "code": "no_uninstaller"}
     if how != "msi" and peinfo.asks_admin(program_of(cmd)):
         log.info("Not uninstalling %s: its uninstaller asks for admin rights (no admin window from the IO Store)", name)
         return {"ok": False, "code": "needs_admin",
                 "error": f"The uninstaller of {name} asks for admin rights, so the IO Store does not start it (it never "
                          "shows Windows' admin window). Ask for admin time to remove it, or ask IT."}
-    log.info("Uninstalling %s from the person's own profile (%s)", name, how)
+    log.info("Uninstalling %s from the person's own profile (%s): %s", name, how, cmd[:200])
     try:
         proc = subprocess.Popen(cmd, creationflags=0x08000000 if how != "window" else 0)
     except OSError as exc:
+        log.warning("The uninstaller of %s could not be started: %s", name, exc)
         return {"ok": False, "error": f"The uninstaller of {name} could not be started ({exc.strerror or exc}).",
                 "code": "start_failed"}
     try:
         code = proc.wait(timeout=RUN_SECONDS)
     except subprocess.TimeoutExpired:
+        log.warning("The uninstaller of %s did not finish within 30 minutes", name)
         return {"ok": False, "error": f"The uninstaller of {name} did not finish within 30 minutes.", "code": "timeout"}
+    log.info("The uninstaller of %s ended (exit code %s): waiting until Windows no longer lists it", name, code)
     end = time.monotonic() + GONE_SECONDS            # some uninstallers start a copy of themselves and end at once
     while time.monotonic() < end:
         if _values(sub) is None:

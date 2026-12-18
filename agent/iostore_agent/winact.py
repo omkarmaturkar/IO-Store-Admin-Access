@@ -264,12 +264,30 @@ def _xml_escape(text: str) -> str:
     return escape(text)
 
 
-def run_as_system(cmd: list[str], timeout: int) -> tuple[int, str]:
+def _feed_new(path: str, pos: int, on_output) -> int:
+    """What a command run as SYSTEM added to its output file since pos: given to on_output (live progress, like
+    _run's). Read through a handle of its own; a file that can't be read yet is read on the next round."""
+    try:
+        with open(path, "rb") as f:
+            f.seek(pos)
+            data = f.read(1024 * 1024)
+    except OSError:
+        return pos
+    if data:
+        try:
+            on_output(data.decode("utf-8", "replace"))
+        except Exception:  # noqa: BLE001 - showing progress must never stop an install
+            pass
+    return pos + len(data)
+
+
+def run_as_system(cmd: list[str], timeout: int, on_output=None) -> tuple[int, str]:
     """Run a command as SYSTEM and wait for it (the agent on employee laptops is SYSTEM already; on the PC where IO
     Store is built it runs as a person, so this uses a one-time Windows scheduled task that runs as SYSTEM). The
-    output comes back like _run's."""
+    output comes back like _run's. on_output(text): what the command printed since the last call, about every
+    second (so the IO Store app shows Downloading 45 MB of 150 MB there too)."""
     if running_as() == "SYSTEM":
-        return _run(cmd, timeout)
+        return _run(cmd, timeout, on_output)
     folder = tempfile.mkdtemp(prefix="iostore-sys-", dir=os.path.join(os.environ.get("SystemRoot", r"C:\Windows"), "Temp"))
     out, done, script = (os.path.join(folder, n) for n in ("out.txt", "done.txt", "run.cmd"))
     line = subprocess.list2cmdline(cmd)
@@ -285,11 +303,16 @@ def run_as_system(cmd: list[str], timeout: int) -> tuple[int, str]:
             return -1, "The program could not be started as SYSTEM: " + text[-300:]
         _run(["schtasks", "/Run", "/TN", name], 60)
         end = time.monotonic() + timeout
+        seen = 0
         while time.monotonic() < end and not os.path.exists(done):
             time.sleep(1)
+            if on_output is not None:
+                seen = _feed_new(out, seen, on_output)
         if not os.path.exists(done):
             return -1, f"Stopped after {timeout // 60} minutes without finishing."
         time.sleep(0.5)
+        if on_output is not None:
+            _feed_new(out, seen, on_output)
         try:
             with open(done, encoding="ascii", errors="replace") as f:
                 rc = int((f.read().strip() or "-1").split()[0])
@@ -322,15 +345,17 @@ def install_winget(winget_id: str, extra_args: str = "", timeout: int = 3600, on
                 "message": "winget (App Installer) is not on this laptop. Install App Installer from Microsoft."}
     progress = Progress()
     if as_system and running_as() != "SYSTEM":   # only on the PC where IO Store is built (see run_as_system)
-        cmd = [exe, "install", "--id", winget_id, "--exact", "--source", "winget", "--scope", "machine", "--silent",
-               "--accept-package-agreements", "--accept-source-agreements", "--disable-interactivity"]
+        cmd = [system_winget(exe), "install", "--id", winget_id, "--exact", "--source", "winget", "--scope", "machine",
+               "--silent", "--accept-package-agreements", "--accept-source-agreements", "--disable-interactivity"]
         cmd += shlex.split(extra_args, posix=False) if extra_args else []
-        if on_progress is not None:
-            on_progress("Installing")
-        code, out = run_as_system(cmd, timeout)
+
+        def seen(text: str) -> None:
+            if progress.feed(text) and on_progress is not None:
+                on_progress(progress.text)
+        code, out = run_as_system(cmd, timeout, seen)
         ok, message = install_answer(code, "machine")
         res = {"ok": ok, "exit_code": code, "message": message, "output": out, "command": "winget " + " ".join(cmd[1:])
-               + " (as SYSTEM)"}
+               + " (as SYSTEM)", "steps": progress.steps()}
         if not ok:
             res["problem"] = problem_of(code)
         return res
@@ -352,15 +377,64 @@ def install_winget(winget_id: str, extra_args: str = "", timeout: int = 3600, on
     return res
 
 
+_APP_INSTALLER: dict = {"path": "", "tried": None}    # App Installer's own winget.exe (see system_winget)
+APP_INSTALLER_RETRY = 600
+
+
+def system_winget(exe: str) -> str:
+    """winget.exe for a command that runs as SYSTEM through run_as_system (only on the PC where IO Store is built).
+    The agent there runs as a person, and Windows doesn't let a person list App Installer's folder, so find_winget()
+    gives their own App Installer alias (in their profile). SYSTEM runs App Installer's own winget.exe instead: the
+    same program the agent runs on employee laptops. Its folder is asked from Windows (Get-AppxPackage) once, and
+    again when App Installer was updated (the old folder is gone) or after 10 minutes when it wasn't found."""
+    if running_as() == "SYSTEM":
+        return exe
+    path = _APP_INSTALLER["path"]
+    if path and os.path.isfile(path):
+        return path
+    tried = _APP_INSTALLER["tried"]
+    if not path and tried is not None and time.monotonic() - tried < APP_INSTALLER_RETRY:
+        return exe
+    _APP_INSTALLER["tried"] = time.monotonic()
+    _APP_INSTALLER["path"] = ""
+    code, out = _run(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command",
+                      "Get-AppxPackage -Name Microsoft.DesktopAppInstaller | Where-Object { $_.InstallLocation -and "
+                      "(Test-Path -LiteralPath (Join-Path $_.InstallLocation 'winget.exe')) } | "
+                      "Sort-Object { [version]$_.Version } -Descending | Select-Object -First 1 -ExpandProperty "
+                      "InstallLocation"], 120)
+    lines = [x.strip() for x in (out or "").splitlines() if x.strip()]
+    found = os.path.join(lines[-1], "winget.exe") if code == 0 and lines else ""
+    if found and os.path.isfile(found):
+        _APP_INSTALLER["path"] = found
+        return found
+    return exe
+
+
+def _ended_text(code: int) -> str:
+    return "up to date" if code == 0 else f"winget ended with code {code} (0x{code & 0xFFFFFFFF:08X})"
+
+
 def update_source(timeout: int = 600) -> dict:
     """Bring winget's package list (the winget source) up to date, as SYSTEM, in the background. Then an install
-    soon after does not wait for it."""
+    soon after does not wait for it (winget brings a list older than 15 minutes up to date by itself first, and that
+    takes minutes when the list is old).
+
+    On the PC where IO Store is built the agent runs as a person, and SYSTEM keeps a list of its own: the installs
+    for everyone run winget as SYSTEM there (run_as_system). So both lists are brought up to date: SYSTEM's and the
+    agent's own account's (its update checks, Check and uninstalls use that one)."""
     exe = find_winget()
     if not exe:
         return {"ok": False, "message": "winget is not on this laptop"}
-    code, out = _run([exe, "source", "update", "--name", "winget"], timeout)
-    return {"ok": code == 0, "exit_code": code, "message": "up to date" if code == 0 else f"winget ended with code "
-            f"{code} (0x{code & 0xFFFFFFFF:08X})", "output": out}
+    args = ["source", "update", "--name", "winget"]
+    if running_as() != "SYSTEM":
+        code, out = run_as_system([system_winget(exe)] + args, timeout)
+        own, own_out = _run([exe] + args, timeout)
+        ok = code == 0 and own == 0
+        return {"ok": ok, "exit_code": code if code != 0 else own, "output": (out + "\n" + own_out).strip(),
+                "message": "up to date (SYSTEM's list and this account's)" if ok else
+                           f"SYSTEM's list: {_ended_text(code)}; this account's list: {_ended_text(own)}"}
+    code, out = _run([exe] + args, timeout)
+    return {"ok": code == 0, "exit_code": code, "message": _ended_text(code), "output": out}
 
 
 def check_winget(winget_id: str, timeout: int = 600) -> dict:

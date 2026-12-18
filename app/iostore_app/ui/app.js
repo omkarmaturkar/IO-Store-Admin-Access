@@ -164,6 +164,16 @@
     });
   }
 
+  // a call that must answer soon: after ms without an answer it ends as "no answer" (the page never waits for ever)
+  function callWithin(ms, name) {
+    var args = Array.prototype.slice.call(arguments, 1);
+    return Promise.race([call.apply(null, args), new Promise(function (done) {
+      setTimeout(function () {
+        done({ ok: false, error: "The IO Store window did not get an answer. Close it and open it again.", code: "no_answer" });
+      }, ms);
+    })]);
+  }
+
   function toast(text, kind) {
     var t = h("div", { class: "toast" + (kind ? " " + kind : ""), role: "status" }, text);
     $("toasts").appendChild(t);
@@ -1603,18 +1613,78 @@
         S.mineBusy[a.key] = true;
         updatePage();
         toast("Uninstalling " + a.name + "...", "ok");
-        call("uninstall_mine", a.key).then(function (r) {
-          delete S.mineBusy[a.key];
-          if (r.ok) toast(r.message || (a.name + " is uninstalled."), "ok");
-          else toast(r.error || (a.name + " could not be uninstalled."), "bad");
-          refreshInstalled();
-          refreshStore(true);
+        // the window's Python side starts it and answers at once; minePoll follows it until it has ended
+        mineStarting[a.key] = true;
+        callWithin(20000, "uninstall_mine", a.key, a.name).then(function (r) {
+          delete mineStarting[a.key];
+          if (!r.ok) {
+            delete S.mineBusy[a.key];
+            toast(r.error || (a.name + " could not be uninstalled."), "bad");
+            updatePage();
+            return;
+          }
+          minePoll();
         });
       });
       add(box, [h("div", { class: "top" }, storeApp ? appIcon(storeApp, 44) : localIcon(a, 44), h("h2", { id: "dlgTitle" }, "Uninstall " + a.name + "?")),
         h("p", null, a.name + " is installed only for you, so you can remove it without admin rights. Close " + a.name +
           " first. If its own uninstaller opens, answer it."),
         err, h("div", { class: "actions" }, h("button", { type: "button", class: "btn quiet", onclick: close }, "Keep it"), yes)]);
+    });
+  }
+
+  // Own-profile uninstalls run in the window's Python side (minejobs.py): asked every 2 s until none is left.
+  // It also finds them again after the page was reloaded. No answer 4 times in a row: the spinner stops and the
+  // person is told to open the window again (never "Uninstalling..." for ever).
+  var mineTimer = null, mineFails = 0, mineStarting = {};
+  function minePoll() {
+    if (mineTimer) return;
+    mineFails = 0;
+    mineTimer = setInterval(mineTick, 2000);
+    mineTick();
+  }
+  function mineStop() {
+    if (mineTimer) { clearInterval(mineTimer); mineTimer = null; }
+  }
+  var mineAsking = false;
+  function mineTick() {
+    if (mineAsking) return;
+    mineAsking = true;
+    callWithin(15000, "mine_state").then(function (r) {
+      mineAsking = false;
+      var changed = false;
+      if (!r || !r.ok) {
+        mineFails += 1;
+        if (mineFails >= 4) {
+          mineStop();
+          if (Object.keys(S.mineBusy).length) {
+            S.mineBusy = {};
+            toast("The IO Store window lost track of the uninstall. Close the IO Store window and open it again, " +
+              "then look in Installed.", "bad");
+            updatePage();
+          }
+        }
+        return;
+      }
+      mineFails = 0;
+      var done = r.done || {}, busy = r.busy || [];
+      Object.keys(done).forEach(function (k) {
+        var d = done[k] || {}, name = d.name || "The app";
+        delete S.mineBusy[k];
+        changed = true;
+        if (d.ok) toast(d.message || (name + " is uninstalled."), "ok");
+        else toast(d.error || (name + " could not be uninstalled."), "bad");
+      });
+      busy.forEach(function (k) { if (!S.mineBusy[k]) { S.mineBusy[k] = true; changed = true; } });
+      Object.keys(S.mineBusy).forEach(function (k) {
+        if (busy.indexOf(k) < 0 && !done[k] && !mineStarting[k]) { delete S.mineBusy[k]; changed = true; }
+      });
+      if (changed) {
+        refreshInstalled();
+        refreshStore(true);
+        updatePage();
+      }
+      if (!busy.length) mineStop();
     });
   }
 
@@ -2429,6 +2499,7 @@
         if (!e.target.closest("input, textarea")) e.preventDefault();
       });
       go(a.page || "store");
+      minePoll();                         // own-profile uninstalls still running (the page was reloaded)
       refreshHealth(false);
       Promise.all([refreshStatus(), refreshStore(), refreshRequests(false)]).then(function () {
         timers.requests = Date.now() + (anyOpen() ? 8000 : 30000);

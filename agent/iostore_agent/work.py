@@ -107,8 +107,8 @@ PERSON_PICKUP_SECONDS = 180       # the person's IO Store app must start an inst
 PERSON_RUN_SECONDS = 3660         # and finish it within this time (the app stops winget after 60 minutes)
 PROGRESS_TELL_SECONDS = 2.0       # the IO Store app hears a new progress text at most this often
 WARM_FIRST_SECONDS = 180          # winget's package list is brought up to date this long after the agent starts,
-WARM_EVERY_SECONDS = 6 * 3600     # then this often, and when the IO Store window opens (at most every 30 minutes),
-WARM_APP_SECONDS = 30 * 60        # so an install does not wait for it
+WARM_EVERY_SECONDS = 6 * 3600     # then this often, and when the IO Store window opens (at most every 12 minutes,
+                                  # appapi.WARM_APP_SECONDS), so an install does not wait for it
 UPDATE_FIRST_SECONDS = 600        # the update check runs this long after the agent starts,
 UPDATE_HOURS = 24                 # then this often (the server's policy can change it),
 UPDATE_ASK_SECONDS = 2 * 60       # when the person presses Check now (at most this often), and when IT asks;

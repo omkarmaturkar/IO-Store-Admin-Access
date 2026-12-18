@@ -56,6 +56,8 @@ class Api:
         self._window = None
         self._prefs_path = winbits.app_dir() / "app.json"
         self._check = None
+        self._mine = None           # own-profile uninstalls in the background (minejobs.py)
+        self._mine_lock = threading.Lock()
 
     # the agent
     def status(self):
@@ -227,16 +229,31 @@ class Api:
             return {"ok": True, "data": "data:" + web["mime"] + ";base64," + str(web["b64"]), "from": "website"}
         return {"ok": False, "data": None, "pending": bool(web.get("ok") and web.get("pending"))}
 
-    def uninstall_mine(self, key):
-        """An app only in the person's own profile: uninstalled here, as the person (mine.py)."""
-        from . import mine
+    def _mine_jobs(self):
+        with self._mine_lock:
+            if self._mine is None:
+                from . import mine
+                from .minejobs import MineJobs
+                self._mine = MineJobs(mine.uninstall, self._log,
+                                      after=lambda: safe_ask("apps_changed", {}, timeout=10))   # the agent reads the apps now
+            return self._mine
+
+    def uninstall_mine(self, key, name=""):
+        """An app only in the person's own profile: uninstalled here, as the person (mine.py), in the background.
+        The answer comes at once ({"started": true}); the page asks mine_state() until it has ended (minejobs.py)."""
         try:
-            r = mine.uninstall(str(key or ""), self._log)
+            return self._mine_jobs().start(str(key or ""), str(name or ""))
         except Exception as exc:  # noqa: BLE001 - the page always gets an answer
-            self._log.exception("Uninstall from the person's own profile failed")
-            r = {"ok": False, "error": f"It did not work ({type(exc).__name__}).", "code": "internal"}
-        safe_ask("apps_changed", {}, timeout=10)        # the agent reads the installed apps again now
-        return r
+            self._log.exception("Uninstall from the person's own profile could not start")
+            return {"ok": False, "error": f"It did not work ({type(exc).__name__}).", "code": "internal"}
+
+    def mine_state(self):
+        """Own-profile uninstalls still running, and the ones that ended since the page last asked."""
+        try:
+            return self._mine_jobs().state()
+        except Exception as exc:  # noqa: BLE001
+            self._log.exception("Own-profile uninstall state could not be read")
+            return {"ok": False, "error": f"It did not work ({type(exc).__name__}).", "code": "internal"}
 
     def repair(self):
         """ "Repair" when the IO Store service does not answer: start the laptop package's watchdog now (it runs as

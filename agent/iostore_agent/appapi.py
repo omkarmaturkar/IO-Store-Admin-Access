@@ -69,7 +69,8 @@ APP_KEYS = ("id", "name", "publisher", "description", "category", "version", "ne
 MANY_MAX = 20                     # apps in one "Install selected", "Update all" or "Put back all"
 HEALTH_RECHECK_SECONDS = 30       # "Check again" on the My laptop page at most this often
 LIBRARY_SECONDS = 30
-WARM_APP_SECONDS = 30 * 60        # the IO Store window brings winget's package list up to date at most this often
+WARM_APP_SECONDS = 12 * 60        # the IO Store window brings winget's package list up to date at most this often
+                                  # (winget itself does it before an install when the list is 15 minutes old)
 UPDATE_ASK_SECONDS = 2 * 60       # Check now on the Updates page asks winget at most this often
 PERSON_LIST_MAX = 256 * 1024      # what winget list printed for the person (the end is kept)
 EXPORT_MAX = 2 * 1024 * 1024      # winget export's JSON for the person (whole IDs of shortened rows)

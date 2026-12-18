@@ -10,6 +10,6 @@ Everything goes through the IO Store agent on the same laptop (a local pipe, see
 holds no keys and never talks to the server itself.
 """
 
-VERSION = "5.0.0-rc.28"
+VERSION = "5.0.0-rc.29"
 PRODUCT = "IO Store"
 APP_ID = "InfoOrigin.IOStore"      # Windows groups the window, the icon and the notifications under this name
