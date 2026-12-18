@@ -234,10 +234,12 @@ def device_apps(db: Database, device_id: int, q: str = "", limit: int = 1000) ->
                          args + [max(1, min(int(limit), 2000))]).fetchall()
     from . import iconbank, otherapps
     busy = otherapps.busy_keys(db, device_id)
+    last = otherapps.last_tries(db, device_id)
     with db.conn() as c:
         icons = iconbank.for_names(c, [r["name"] for r in rows])
     return {"total": total, "rows": [{
         "key": r["app_key"], "busy": busy.get(r["app_key"]), "icon_sha256": iconbank.icon_of(icons, r["name"]),
+        "kept": otherapps.kept(r["app_key"], r["name"]), "last": last.get(r["app_key"]),
         "name": r["name"], "version": r["version"], "publisher": r["publisher"], "install_date": r["install_date"],
         "first_seen_utc": r["first_seen_utc"], "scope": r["scope"], "source": r["source"],
         "source_text": people.SOURCE_TEXT.get(r["source"], r["source"]),

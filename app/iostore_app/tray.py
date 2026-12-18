@@ -30,7 +30,7 @@ import win32api
 import win32con
 import win32gui
 
-from . import notices, toast, winbits
+from . import netcost, notices, toast, winbits
 from .pipeclient import safe_ask
 
 WM_TRAY = win32con.WM_USER + 20
@@ -41,6 +41,7 @@ NIIF_INFO = 0x00000001
 AWAY_SECONDS = 15                # when the agent cannot be reached, try again this often
 REQUESTS_SECONDS = 60            # requests are asked at once on a change, and at least this often
 GAP_SECONDS = 4
+METERED_SECONDS = 180            # how often Windows is asked whether the connection is metered (Settings, rc.30)
 ID_OPEN, ID_ADMIN, ID_REQUESTS = 1001, 1002, 1003
 
 
@@ -59,6 +60,8 @@ class Tray:
         self.jobs_started: set = set()
         self.checks_started: set = set()     # update checks of this person's own apps already run (agent's tokens)
         self.registers_started: set = set()  # app packages IT installed for everyone, added for this person (tokens)
+        self.next_metered = 0.0              # when Windows is asked next whether the connection is metered
+        self.metered_said = None             # the last answer told to the agent (logged when it changes)
         self.closes_started: set = set()     # apps closed for their update (the agent's tokens)
         self.reopen_path = winbits.app_dir() / "reopen.json"    # apps to open again after their update: job id -> paths
         self.hinst = win32api.GetModuleHandle(None)
@@ -261,7 +264,14 @@ class Tray:
                 else:
                     self.notes.put(("tip", "IO Store", ""))
                 win32gui.PostMessage(self.hwnd, WM_NOTE, 0, 0)
+                if time.monotonic() >= self.next_metered:
+                    self.next_metered = time.monotonic() + METERED_SECONDS
+                    threading.Thread(target=self.metered, name="metered", daemon=True).start()
+                quiet = winbits.read_json(winbits.app_dir() / "app.json").get("notify_apps") is False
                 for n in found:
+                    if quiet and notices.is_app_done(n):
+                        self.log.info("Notification not shown (notifications for apps are off in Settings): %s", n["title"])
+                        continue
                     self.log.info("Notification: %s", n["title"])
                     self.notes.put(("note", n["title"], n))
                     win32gui.PostMessage(self.hwnd, WM_NOTE, 0, 0)
@@ -271,6 +281,18 @@ class Tray:
             except Exception:  # noqa: BLE001 - the icon keeps working
                 self.log.exception("Problem asking the IO Store service")
                 self.stop.wait(AWAY_SECONDS)
+
+    def metered(self) -> None:
+        """Ask Windows whether the connection is metered (as this person) and tell the agent (Settings, rc.30)."""
+        try:
+            value, kind = netcost.read()
+            safe_ask("net_cost", {"metered": value, "kind": kind}, timeout=10)
+            if (value, kind) != self.metered_said:
+                self.metered_said = (value, kind)
+                self.log.info("Connection: %s (%s)", "metered" if value else "not metered" if value is False else "not known",
+                              kind)
+        except Exception:  # noqa: BLE001 - only a hint for automatic updates
+            self.log.warning("Could not read whether the connection is metered", exc_info=True)
 
     def close_for_update(self, item: dict) -> None:
         """Close an app for its update: at once when the person clicked Close and update; at IT's deadline when

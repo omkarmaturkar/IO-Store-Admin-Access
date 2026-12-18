@@ -302,14 +302,14 @@ def fake(args) -> int:
         # ---- an app only in the person's own profile: uninstalled in the background, never spinning for ever
         if args.app_src:
             sys.path.insert(0, args.app_src)
-            from iostore_app.minejobs import MineJobs
+            from iostore_app.minejobs import MineJobs, notice_for
             log, lines = test_log("selftest10.mine")
             after = []
 
             def slow(key, log_):
                 time.sleep(1.5)
                 return {"ok": True, "message": "Postman is uninstalled."}
-            jobs = MineJobs(slow, log, after=lambda: after.append(1))
+            jobs = MineJobs(slow, log, after=lambda k, n, r: after.append((k, n, r.get("ok"))))
             t0 = time.monotonic()
             r = jobs.start("u:s-1-12-1-5:Postman", "Postman")
             quick = time.monotonic() - t0
@@ -324,7 +324,17 @@ def fake(args) -> int:
             check("The page gets how it ended when it asks (once), with the app's name",
                   d is not None and d.get("ok") and d.get("name") == "Postman" and not jobs.state()["done"]
                   and not jobs.state()["busy"], str(d)[:100])
-            check("After it ends, the agent is told to read the installed apps again", after == [1])
+            check("After it ends, the window is told which app, its name and how it ended (the agent reads the installed "
+                  "apps again, and Windows shows a notification)", after == [("u:s-1-12-1-5:Postman", "Postman", True)],
+                  str(after))
+            n_ok = notice_for("Postman", {"ok": True, "message": "Postman x64 12.41.3 is uninstalled."})
+            n_bad = notice_for("Postman", {"ok": False, "error": "Postman is still installed (its uninstaller ended with code 1)."})
+            n_none = notice_for("", {"ok": False})
+            check("The Windows notification has the same words as when the agent uninstalls an app: Postman is "
+                  "uninstalled / It is removed from this laptop; not done: why; a click opens Installed",
+                  n_ok == {"title": "Postman is uninstalled", "text": "It is removed from this laptop.", "page": "installed"}
+                  and n_bad["title"] == "Postman could not be uninstalled" and "still installed" in n_bad["text"]
+                  and n_none["title"] == "The app could not be uninstalled" and n_none["text"], f"{n_ok} | {n_bad['title']}")
             check("window.log says it was asked and how it ended",
                   any("asked: u:s-1-12-1-5:Postman" in x for x in lines.lines)
                   and any("ended: u:s-1-12-1-5:Postman: done" in x for x in lines.lines), " | ".join(lines.lines)[:160])
@@ -350,6 +360,10 @@ def fake(args) -> int:
             mine_src = (Path(args.app_src) / "iostore_app" / "mine.py").read_text(encoding="utf-8")
             check("The window has the background uninstall and its state for the page",
                   "def mine_state(self)" in win and "MineJobs(mine.uninstall" in win)
+            check("When it ends, the window asks Windows to show the notification (the same helper as the small icon "
+                  "next to the clock) and writes in window.log whether it was shown",
+                  "after=self._mine_ended" in win and 'toast.run_helper("show", n, winbits.pythonw())' in win
+                  and "Notification shown: %s" in win and "Windows did not show the notification" in win)
             check("Every early answer of the uninstall is written in window.log (none is silent any more)",
                   all(x in mine_src for x in ("it is not an app in the person's own profile", "belongs to another person",
                                               "was not installed in the person's own profile any more",
@@ -458,6 +472,14 @@ def laptop_mine(args) -> None:
         check("window.log has each step (asked, uninstalling, ended)",
               any("asked" in x for x in lines.lines) and any("Uninstalling IO Store self-test app" in x for x in lines.lines)
               and any(": done" in x for x in lines.lines), " | ".join(lines.lines)[-200:])
+        # the window's own ending (the same code the IO Store window runs): ONE notification is shown
+        from iostore_app.window import Api
+        wlog, wlines = test_log("selftest10.window.laptop")
+        Api(wlog)._mine_ended(key, "IO Store self-test app (Step 10)", d or {"ok": True})
+        check("When it ends, Windows shows the notification 'IO Store self-test app (Step 10) is uninstalled' (look at "
+              "the bottom right of the screen), and window.log says so",
+              any("Notification shown: IO Store self-test app (Step 10) is uninstalled" in x for x in wlines.lines),
+              " | ".join(wlines.lines)[-200:])
     finally:
         try:
             winreg.DeleteKey(winreg.HKEY_CURRENT_USER, path)

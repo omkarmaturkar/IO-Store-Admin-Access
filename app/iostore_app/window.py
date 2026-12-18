@@ -25,7 +25,7 @@ from . import PRODUCT, VERSION, selffix, winbits
 from .pipeclient import safe_ask
 
 TITLE = "IO Store"
-PAGES = ("store", "installed", "updates", "admin", "requests", "laptop", "suggest")
+PAGES = ("store", "installed", "updates", "admin", "requests", "laptop", "suggest", "settings")
 PAGE_SECONDS = 120                  # a page asked for by the small icon is used if it is this recent
 WEB_KINDS = ("image/png", "image/jpeg", "image/gif", "image/webp", "image/svg+xml")   # pictures from a website
 
@@ -234,9 +234,25 @@ class Api:
             if self._mine is None:
                 from . import mine
                 from .minejobs import MineJobs
-                self._mine = MineJobs(mine.uninstall, self._log,
-                                      after=lambda: safe_ask("apps_changed", {}, timeout=10))   # the agent reads the apps now
+                self._mine = MineJobs(mine.uninstall, self._log, after=self._mine_ended)
             return self._mine
+
+    def _mine_ended(self, key, name, answer):
+        """An uninstall from the person's own profile has ended: the agent reads the installed apps again now, and
+        Windows shows a notification (the same words as when the agent uninstalls an app)."""
+        from . import toast
+        from .minejobs import notice_for
+        safe_ask("apps_changed", {}, timeout=10)
+        answer = answer if isinstance(answer, dict) else {}
+        n = notice_for(name, answer)
+        if answer.get("ok") and winbits.read_json(self._prefs_path).get("notify_apps") is False:
+            self._log.info("Notification not shown (notifications for apps are off in Settings): %s", n["title"])
+            return
+        res = toast.run_helper("show", n, winbits.pythonw())
+        if res.get("ok"):
+            self._log.info("Notification shown: %s", n["title"])
+        else:
+            self._log.warning("Windows did not show the notification %s: %s", n["title"], str(res.get("error"))[:200])
 
     def uninstall_mine(self, key, name=""):
         """An app only in the person's own profile: uninstalled here, as the person (mine.py), in the background.
@@ -290,8 +306,13 @@ class Api:
         return {"ok": True, "version": VERSION, "product": PRODUCT, "logo": logo_url, "logo_day": logo_day,
                 "page": take_page(), "prefs": winbits.read_json(self._prefs_path)}
 
+    PREF_VALUES = {"theme": ("dark", "light", "system"), "notify_apps": (True, False)}
+
     def set_pref(self, key, value):
-        if key not in ("theme",) or value not in ("dark", "light"):
+        """This person's own choices (Settings): colours, and notifications for apps. Kept in app.json; the small
+        icon next to the clock reads notify_apps before it shows an app's notification."""
+        allowed = self.PREF_VALUES.get(key)
+        if allowed is None or value not in allowed or (key == "notify_apps" and not isinstance(value, bool)):
             return {"ok": False}
         prefs = winbits.read_json(self._prefs_path)
         prefs[key] = value
@@ -299,7 +320,16 @@ class Api:
             winbits.write_json(self._prefs_path, prefs)
         except OSError:
             return {"ok": False}
-        return {"ok": True}
+        return {"ok": True, "prefs": prefs}
+
+    # Settings (rc.30): the laptop's update choices are the agent's (it tells IT, and no update starts by itself)
+    def settings(self):
+        return safe_ask("settings", {}, timeout=15)
+
+    def set_settings(self, data):
+        d = data if isinstance(data, dict) else {}
+        return safe_ask("set_settings", {k: d[k] for k in ("auto_updates", "hold_metered") if isinstance(d.get(k), bool)},
+                        timeout=15)
 
     def ready(self, report=None):
         """The page says it has loaded (used by the self-test: python IOStore.pyw --check)."""

@@ -27,7 +27,7 @@ from datetime import timedelta
 from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 
-from . import admintime, adminwatch, approvals, audit, retention, enroll, live, otherapps, otherupdates, policy, requestrules, updates
+from . import admintime, adminwatch, approvals, audit, retention, enroll, laptopprefs, live, otherapps, otherupdates, policy, requestrules, updates
 from .db import ISO, Database, now_utc, parse_utc
 
 log = logging.getLogger("iostore.agentapi")
@@ -396,6 +396,16 @@ def heartbeat(db: Database, device: dict, data: dict, address: str, org: str = "
         if store_list is not None:
             c.execute("UPDATE devices SET store_installed_json=?, store_installed_utc=? WHERE id=?",
                       (json.dumps(store_list), now, dev["id"]))
+        # what the person chose in the IO Store app's Settings for this laptop (agents from 5.0.0-rc.30)
+        prefs = laptopprefs.clean(data.get("prefs"))
+        if prefs is not None:
+            was = laptopprefs.read(dev.get("prefs_json"))
+            if json.dumps(prefs, sort_keys=True) != json.dumps(was, sort_keys=True) or not dev.get("prefs_json"):
+                c.execute("UPDATE devices SET prefs_json=? WHERE id=?", (json.dumps(prefs), dev["id"]))
+            if prefs["auto_updates"] != was["auto_updates"]:
+                to_log.append(("LAPTOP_AUTO_UPDATES", f"Automatic updates turned {'on' if prefs['auto_updates'] else 'off'} "
+                               f"on {dev['name']}" + (f" by {prefs['by']}" if prefs["by"] else ""), "info",
+                               {"auto_updates": prefs["auto_updates"], "by": prefs["by"]}, None))
         new_name = _person_name(c, person_id)
         old_name = _person_name(c, old_person)
 
@@ -430,11 +440,15 @@ def heartbeat(db: Database, device: dict, data: dict, address: str, org: str = "
                      details=details, teams=teams)
     if store_changed:
         live.LIVE.event_recorded()          # the panel's laptop page shows it at once
-    # what the laptop's update check found, and the automatic updates it should do now (updates.py)
+    # what the laptop's update check found, and the automatic updates it should do now (updates.py); none while
+    # the person turned them off, or while the laptop is on a metered connection and waits there (laptopprefs.py)
+    with db.conn() as c:
+        held = laptopprefs.held(laptopprefs.for_device(c, dev["id"]))
     try:
         if isinstance(data.get("updates"), dict) and updates.record(db, dev["id"], data["updates"]):
             live.LIVE.event_recorded()
-        updates.plan(db, dev["id"], user_sid)
+        if not held:
+            updates.plan(db, dev["id"], user_sid)
     except Exception:  # noqa: BLE001 - a problem with updates must never stop the heartbeat
         log.exception("Updates of %s could not be handled", dev["name"])
     # the same for the apps that are not in the IO Store (otherupdates.py): the report carries them as "others"
@@ -443,7 +457,8 @@ def heartbeat(db: Database, device: dict, data: dict, address: str, org: str = "
         if rep.get("ok") is True and otherupdates.record(db, dev["id"], rep.get("others"),
                                                           str(rep.get("checked_utc") or "")[:20]):
             live.LIVE.event_recorded()
-        otherupdates.plan(db, dev["id"], user_sid)
+        if not held:
+            otherupdates.plan(db, dev["id"], user_sid)
     except Exception:  # noqa: BLE001
         log.exception("Updates of other apps on %s could not be handled", dev["name"])
     with db.conn() as c:

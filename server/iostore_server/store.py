@@ -239,6 +239,46 @@ def check_licences(db: Database) -> int:
     return made
 
 
+ICON_FROM = ("it", "website", "laptop")
+
+
+def better_icons(db: Database) -> list[str]:
+    """IO Store apps whose icon is a website's picture (Check found no laptop with the app) or a picture several
+    different apps share (a company's logo: Microsoft's four squares on SQL Server Management Studio and Visual C++)
+    get the app's own icon, as Windows shows the installed app, once a laptop has it and sent its icon (iconbank.py:
+    after the first install, the test install before Publish). An app with no icon gets it too. A file IT chose is
+    never replaced. Returns the names of the apps that got their own icon."""
+    from . import iconbank, live
+    with db.conn() as c:
+        apps = [dict(r) for r in c.execute("SELECT id, name, icon_sha256, icon_from, detect_names FROM store_apps "
+                                           "WHERE active=1")]
+        users: dict = {}
+        for a in apps:
+            if a["icon_sha256"]:
+                users.setdefault(a["icon_sha256"], set()).add(a["name"].strip().lower())
+        shared = {sha for sha, names in users.items() if len(names) > 1}
+        want = [a for a in apps if a["icon_from"] != "it" and a["icon_from"] != "laptop" and
+                (not a["icon_sha256"] or a["icon_from"] == "website" or a["icon_sha256"] in shared)]
+        if not want:
+            return []
+        icons = iconbank.for_names(c, [n for a in want for n in detect_list(a) + [a["name"]]])
+    changed = []
+    with db.tx() as c:
+        for a in want:
+            sha = next((iconbank.icon_of(icons, n) for n in detect_list(a) + [a["name"]] if iconbank.icon_of(icons, n)), None)
+            if not sha or sha == a["icon_sha256"] or sha in shared:
+                continue                      # no laptop sent it yet, or it is the same company logo again
+            c.execute("UPDATE store_apps SET icon_sha256=?, icon_from='laptop' WHERE id=? AND COALESCE(icon_from,'')<>'it'",
+                      (sha, a["id"]))
+            changed.append(a["name"])
+    for name in changed:
+        audit.record(db, "STORE_APP_ICON", f"{name}: its own icon from the laptops replaces the website's picture "
+                     "(the company's logo)", actor="IO Store", details={"app": name})
+    if changed:
+        live.LIVE.store_changed()             # the laptops' IO Store apps show it at once
+    return changed
+
+
 def check_app(db: Database, data: dict, app_id: int | None = None) -> dict:
     """The fields of a catalog app, checked. Raises StoreError with a message for IT."""
     out = {
@@ -329,6 +369,10 @@ def check_app(db: Database, data: dict, app_id: int | None = None) -> dict:
             if not SHA_RE.match(icon) or c.execute("SELECT 1 FROM store_icons WHERE sha256=?", (icon,)).fetchone() is None:
                 raise StoreError("Upload the icon again: it is not on the server.")
     out["icon_sha256"] = icon or None
+    # where the icon came from (rc.30): it (IT chose a file), website or laptop (Check); an older panel page sends
+    # nothing: the icon keeps where it came from when it is the same, and a new one counts as IT's
+    src = data.get("icon_from")
+    out["icon_from"] = src if src in ICON_FROM else None
     with db.conn() as c:
         clash = c.execute("SELECT id FROM store_apps WHERE lower(name)=lower(?) AND id<>?",
                           (out["name"], app_id or 0)).fetchone()
@@ -356,6 +400,7 @@ def _public(r, files: dict | None = None, installs: dict | None = None) -> dict:
         "updated_utc": r["updated_utc"], "updated_by": r["updated_by"],
         "installs": (installs or {}).get(r["id"], 0),
         "licences": r["licences"] if "licences" in r.keys() else None,
+        "icon_from": (r["icon_from"] if "icon_from" in r.keys() else None) or "",
     }
 
 
@@ -409,9 +454,10 @@ def create_app(db: Database, data: dict, actor: str) -> dict:
              v["install_args"], v["version"], v["needs_approval"], v["icon_sha256"], v["setup_commands"],
              v["cleanup_commands"], v["uninstall_commands"], v["user_can_uninstall"], v["detect_names"], now, actor,
              now, now, actor, now, actor)).lastrowid)
-        c.execute("UPDATE store_apps SET whats_new=?, scope=?, update_rule=?, licences=? WHERE id=?",
+        c.execute("UPDATE store_apps SET whats_new=?, scope=?, update_rule=?, licences=?, icon_from=? WHERE id=?",
                   (v["whats_new"] or "", v["scope"], v["update_rule"],
-                   None if v["licences"] is ... else v["licences"], app_id))
+                   None if v["licences"] is ... else v["licences"],
+                   (v["icon_from"] or "it") if v["icon_sha256"] else None, app_id))
     app = get_app(db, app_id)
     where = f"winget {v['winget_id']}" if v["source"] == "winget" else f"file {app['file_name']}"
     audit.record(db, "IT_STORE_APP_ADDED", f"{v['name']} added to the IO Store for testing ({where}, "
@@ -465,6 +511,10 @@ def update_app(db: Database, app_id: int, data: dict, actor: str) -> dict:
                    v["detect_names"], now, actor, app_id))
         if v["detect_names"] != old["detect_names"]:
             c.execute("UPDATE store_apps SET detect_auto=0 WHERE id=?", (app_id,))      # IT wrote it
+        if not v["icon_sha256"]:
+            c.execute("UPDATE store_apps SET icon_from=NULL WHERE id=?", (app_id,))
+        elif v["icon_from"] or v["icon_sha256"] != old["icon_sha256"]:
+            c.execute("UPDATE store_apps SET icon_from=? WHERE id=?", (v["icon_from"] or "it", app_id))
         if v["whats_new"] is not None:
             c.execute("UPDATE store_apps SET whats_new=? WHERE id=?", (v["whats_new"], app_id))
         if v["licences"] is not ...:

@@ -33,12 +33,29 @@ interface DeviceData {
   os_version?: string | null; windows?: string | null; agent_version?: string | null; serial?: string | null;
   admins: { name: string; sid: string; kind: string; flag?: boolean; text: string }[];
   accounts: { name: string; enabled: boolean; new?: boolean }[];
-  store?: { reported?: boolean; rows: StoreRow[]; updates_checked_utc?: string | null; updates_note?: string | null };
+  store?: { reported?: boolean; rows: StoreRow[]; updates_checked_utc?: string | null; updates_note?: string | null;
+    auto?: { auto_updates: boolean; hold_metered: boolean; metered: boolean | null; by: string; utc: string; held: string; held_text: string } };
   other_updates?: { rows?: OtherRow[]; rule?: string };
 }
 interface AppRow {
   key: string; name: string; version?: string | null; publisher?: string | null; scope?: string; source?: string;
-  source_text?: string; busy?: boolean; icon_sha256?: string | null; first_seen_utc?: string | null; install_date?: string | null;
+  source_text?: string; busy?: string | boolean | null; icon_sha256?: string | null; first_seen_utc?: string | null; install_date?: string | null;
+  kept?: string; last?: { ok: boolean; result?: string | null; utc?: string | null } | null;
+}
+
+/** what IT is asked before an app (not from the IO Store) is uninstalled: how the laptop does it */
+function uninstallQuestion(r: AppRow): string {
+  const q = "Uninstall " + r.name + " from this laptop? ";
+  if (r.scope === "store") return q + "It is a Microsoft Store app: Windows removes it for everyone on the laptop, as SYSTEM, without asking the person.";
+  if (r.scope === "user") return q + "It is in the person\u2019s own profile: their IO Store app uninstalls it as them, silently, while they are signed in" +
+    (r.key.indexOf(":pkg:") > 0 ? " (if they are not, Windows removes it for them)." : ".");
+  return q + "It runs silently as SYSTEM, without asking the person.";
+}
+
+/** the reason of a failed uninstall, without the app's name in front */
+function failedText(r: AppRow): string {
+  const t = (r.last && r.last.result) || "no reason given";
+  return "Uninstall failed: " + (t.indexOf(r.name + ": ") === 0 ? t.slice(r.name.length + 2) : t);
 }
 
 const CATEGORIES = [
@@ -233,6 +250,14 @@ export function DevicePage({ did }: { did: number }) {
           <p className="small" style={{ margin: "0", padding: "10px 16px 12px" }}>{st.updates_checked_utc
             ? "Checked for newer versions " + when(st.updates_checked_utc) + (st.updates_note ? ". The check did not work: " + st.updates_note : "")
             : "Not checked for newer versions yet (the agent checks once a day)"}</p>
+          {st.auto && (st.auto.held || !st.auto.hold_metered) ? <p className="small" style={{ margin: "0", padding: "0 16px 12px" }}>
+            {st.auto.held === "auto_off"
+              ? "Automatic updates are off on this laptop" + (st.auto.by ? ", turned off by " + st.auto.by : "") +
+                (st.auto.utc ? " " + when(st.auto.utc) : "") + " (IO Store app, Settings). IT can't update apps here; the person updates them."
+              : st.auto.held === "metered"
+                ? "On a metered connection now: automatic updates wait until it is not."
+                : "Automatic updates also run on metered connections here (the person's choice)."}
+          </p> : null}
         </>}</div>
       </section>
       {/* updates of the apps that are not in the IO Store (everything else winget knows on this laptop) */}
@@ -301,12 +326,15 @@ export function DevicePage({ did }: { did: number }) {
               <tr key={r.key}>
                 <th scope="row"><div className="appcell"><AppIconOrSet name={r.name} sha={r.icon_sha256} size={28}
                   after={() => { loadApps().catch(failed); }} />
-                  <span>{r.name}{r.scope === "user" ? <span className="small" style={{ display: "block" }}>Only for the person who installed it</span> : null}</span></div></th>
+                  <span>{r.name}{r.scope === "user" ? <span className="small" style={{ display: "block" }}>Only for the person who installed it</span> : null}
+                    {!r.busy && r.last && !r.last.ok ? <span className="dot bad" style={{ display: "block", marginTop: "4px" }}
+                      title={r.last.result || ""}>{failedText(r)}</span> : null}</span></div></th>
                 <td>{r.version || ""}</td><td>{r.publisher || ""}</td><td>{installedText(r)}</td>
                 <td>{r.source === "admin_time" ? <span className="dot warn">{r.source_text}</span> : r.source_text}</td>
                 <td className="act">{r.busy ? <span className="dot warn">Uninstalling...</span>
-                  : mayUn && r.scope === "machine" ? <ActButton label="Uninstall"
-                    confirm={"Uninstall " + r.name + " from this laptop? It runs silently as SYSTEM, without asking the person."}
+                  : r.kept ? <span className="small">{r.kept}</span>
+                  : mayUn ? <ActButton label={r.last && !r.last.ok ? "Try again" : "Uninstall"}
+                    confirm={uninstallQuestion(r)}
                     run={() => api("POST", "/api/admin/devices/" + did + "/uninstall-other", { key: r.key }).then(() => {
                       toast("Asked. The laptop uninstalls " + r.name + " now when it is online."); loadApps().catch(failed);
                     })} /> : null}</td>

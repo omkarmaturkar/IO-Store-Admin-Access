@@ -42,7 +42,7 @@ import threading
 import time
 from datetime import datetime, timedelta, timezone
 
-from . import VERSION, changes, netcheck
+from . import VERSION, changes, laptopprefs, netcheck
 from .client import Client, ServerError
 from .local import AgentFiles, trusted_root
 from .registration import Enroller
@@ -418,6 +418,8 @@ class Agent:
         found = self.work.update_report() if self.work is not None else None
         if found is not None:
             data["updates"] = found                   # the IO Store apps with a newer version (work.check_updates)
+        if self.work is not None:                     # the person's update choices for this laptop (Settings)
+            data["prefs"] = laptopprefs.report(self.work.state)
         answer = self._post("/api/agent/heartbeat", data)
         if answer is not None:
             if found is not None:

@@ -79,7 +79,7 @@ import threading
 import time
 from datetime import datetime, timedelta, timezone
 
-from . import changes, logos, openapps
+from . import changes, laptopprefs, logos, openapps
 from .apptext import core_key, detect_keys, name_matches, same_app  # noqa: F401  (name_matches: tests)
 from .client import ServerError
 from .wingettext import (same_version, clean_output, full_id, hex_code, install_answer, parse_export, parse_upgrades, problem_of,
@@ -168,6 +168,7 @@ ICON_BYTES_MAX = 90 * 1024
 ICONS_KNOWN_MAX = 2000
 ICONS_FIRST_SECONDS = 240         # icons of the apps here are offered this long after the agent starts,
 ICONS_EVERY_SECONDS = 30 * 60     # then at most this often (only names the server has not got)
+ICONS_AFTER_INSTALL_SECONDS = 90  # and this soon after an IO Store app installed (its own icon for the store)
 ICONS_RULE = 4                    # where icons are found (2: app packages, shortcuts, every place tried in turn;
 #                                   3: the website's picture for an app with no icon in Windows;
 #                                   4: the server's picture (IT's, or another laptop's) and winget's website)
@@ -355,6 +356,39 @@ class Work:
                 self.state[key] = value
         self.agent._save_state()
 
+    # ------------------------------------------------------------------ the person's update choices (Settings)
+    def auto_held(self) -> str:
+        """Why automatic updates don't run here now: auto_off, metered, or '' (laptopprefs.py)."""
+        with self.agent.state_lock:
+            return laptopprefs.held(self.state)
+
+    def change_prefs(self, data: dict, by: str) -> tuple[dict, list[str]]:
+        with self.agent.state_lock:
+            cur, changed = laptopprefs.change(self.state, data, by)
+        if changed:
+            self.agent._save_state()
+            self.agent.next["heartbeat"] = 0.0          # the server knows at once (no update starts by itself)
+        return cur, changed
+
+    def set_metered(self, value, kind: str = "") -> bool:
+        with self.agent.state_lock:
+            changed = laptopprefs.set_metered(self.state, value, kind)
+        self.agent._save_state()
+        if changed:
+            self.agent.next["heartbeat"] = 0.0
+        return changed
+
+    def _refuse_auto(self, job: dict, why: str) -> dict:
+        """An automatic update (or one IT started) while the person turned automatic updates off, or while the laptop
+        waits on a metered connection: not run. The server neither retries it at once nor stops the version."""
+        pl = job.get("payload") or {}
+        name = str(pl.get("name") or pl.get("winget_id") or "the app")
+        result = {"ok": False, "message": f"{name}: not updated: {laptopprefs.WHY.get(why, why)}"[:500],
+                  "details": {"problem": why, "scope": "user" if pl.get("scope") == "user" else "machine"}}
+        log.info("Job %s (%s): %s", job.get("id"), job.get("kind"), result["message"])
+        self.answer(f"/api/agent/jobs/{int(job['id'])}/result", result)
+        return result
+
     @property
     def policy(self) -> dict:
         p = self.state.get("policy")
@@ -481,6 +515,9 @@ class Work:
         handler = {"install": self._install, "uninstall": self._uninstall, "admin_on": self._admin_on,
                    "admin_off": self._admin_off, "admin_change": self._admin_change, "check": self._check,
                    "winget_check": self._winget_check, "other_update": self._other_update}.get(kind)
+        why = self.auto_held()
+        if why and laptopprefs.is_auto(job):
+            return self._refuse_auto(job, why)
         self.busy = f"{kind} {job.get('id')}"
         pl = job.get("payload") or {}
         self.current = {"id": job.get("id"), "kind": kind, "app_id": pl.get("app_id"),
@@ -518,6 +555,10 @@ class Work:
                 return held
         if str(job.get("id")) in (self.state.get("close_waits") or {}):
             self._wait_over(job, result)
+        if kind == "install" and result.get("ok") and pl.get("app_id") is not None:
+            # its icon as Windows shows it goes to the server soon: an IO Store app with only a website's picture
+            # (a company's logo) gets its own icon (server: store.better_icons)
+            self.icon_run["next"] = min(self.icon_run["next"], time.monotonic() + ICONS_AFTER_INSTALL_SECONDS)
         if kind in ("install", "uninstall") and result.get("ok") and pl.get("app_id") is not None:
             # installed, updated or uninstalled: what the last update check found for it is old now
             who = str(result.get("sid") or pl.get("user_sid") or "") if pl.get("scope") == "user" else ""
@@ -1092,7 +1133,7 @@ class Work:
         self.last_added_names = sorted({after[k].get("name", "") for k in keys if after[k].get("name")})[:5]
         return keys
 
-    def _as_person(self, job: dict, action: str, key: str = "") -> dict:
+    def _as_person(self, job: dict, action: str, key: str = "", silent: bool = False) -> dict:
         """Install, uninstall or update (upgrade) an app for one person: their IO Store app does it, as them (winget
         --scope user). The agent waits for it, at most PERSON_PICKUP_SECONDS to start and PERSON_RUN_SECONDS to
         finish."""
@@ -1109,11 +1150,13 @@ class Work:
         before = self._person_apps_now(sid) if action == "install" else {}
         pj = {"id": job.get("id"), "sid": sid, "app_id": app_id, "name": name, "action": action,
               "winget_id": str(p.get("winget_id") or ""), "args": str(p.get("install_args") or "") if action == "install"
-              else "", "key": key, "state": "waiting", "asked": time.monotonic(), "started": None, "result": None}
+              else "", "key": key, "silent": bool(silent), "state": "waiting", "asked": time.monotonic(),
+              "started": None, "result": None}
         with self.person_cv:
             self.person_job = pj
         log.info("%s of %s handed to the IO Store app of %s", action.capitalize(), name, sid)
-        self._set_progress(app_id, "Removing your old copy" if action == "remove_own" else "Starting", now=True)
+        self._set_progress(app_id, ("Uninstalling" if silent else "Removing your old copy") if action == "remove_own"
+                           else "Starting", now=True)
         self._tell_app()
         timeout = None
         with self.person_cv:
@@ -1130,6 +1173,11 @@ class Work:
         self._tell_app()
         waited = int((pj["started"] or time.monotonic()) - pj["asked"])
         steps = [{"step": "Waiting for the IO Store app", "seconds": waited}]
+        if timeout == "pickup" and action == "remove_own":
+            return {"ok": False, "exit_code": None, "problem": "person_away", "steps": steps, "sid": sid,
+                    "message": "it is in the person's own profile, so their IO Store app uninstalls it, as them, and it "
+                               "did not start within 3 minutes. They need to be signed in, with the IO Store icon next "
+                               "to the clock; then try again."}
         if timeout == "pickup":
             return {"ok": False, "exit_code": None, "problem": "person_away", "steps": steps, "sid": sid,
                     "message": ("it is in one person's own profile, so their IO Store app updates it, and it did not "
@@ -1290,7 +1338,7 @@ class Work:
     def person_job_for(self, sid: str) -> dict | None:
         pj = self.person_job
         if pj and pj["state"] == "waiting" and pj["sid"] == (sid or "").lower():
-            return {k: pj[k] for k in ("id", "action", "winget_id", "args", "name", "app_id", "key")}
+            return {k: pj.get(k) for k in ("id", "action", "winget_id", "args", "name", "app_id", "key", "silent")}
         return None
 
     def person_job_update(self, job_id, sid: str, state: str, data: dict | None = None) -> bool:
@@ -2330,7 +2378,7 @@ class Work:
         apps = self._apps_now()
         entry = p.get("entry_key") if isinstance(p.get("entry_key"), str) else ""
         if entry:                           # an app that is not from the IO Store: that one entry
-            return self._uninstall_entry(entry, name, apps)
+            return self._uninstall_entry(entry, name, apps, job)
         detect = [d for d in (p.get("detect") or []) if isinstance(d, str) and d.strip()]
         rec = (self.state.get("store_installed") or {}).get(str(app_id)) if app_id is not None else None
         if isinstance(rec, dict) and any(k in apps for k in rec.get("keys") or []):
@@ -2416,8 +2464,13 @@ class Work:
             r = dict(r, ok=True, gone=True, message=f"Uninstalled (its uninstaller ended with code {r.get('exit_code')})")
         return r
 
-    def _uninstall_entry(self, key: str, name: str, apps: dict) -> dict:
-        """Uninstall an app that is not from the IO Store (installed for all users), silently, as SYSTEM."""
+    def _uninstall_entry(self, key: str, name: str, apps: dict, job: dict | None = None) -> dict:
+        """Uninstall an app that is not from the IO Store, silently: installed for all users (as SYSTEM), a Microsoft
+        Store app (store:, as SYSTEM, for everyone), or an app in one person's own profile (u:)."""
+        if key.startswith("store:"):
+            return self._uninstall_store(key, name)
+        if key.startswith("u:"):
+            return self._uninstall_own(key, name, job or {})
         if not re.fullmatch(r"m(64|32):[^\\/]{1,190}", key):
             return {"ok": False, "message": f"{name}: this is not an app installed for all users."}
         if key not in apps:
@@ -2436,6 +2489,93 @@ class Work:
         self.agent.next["apps"] = 0.0
         return {"ok": ok, "exit_code": r.get("exit_code"), "message": f"{name}: {message}"[:500] if not
                 message.startswith(name) else message[:500], "details": details}
+
+    def _uninstall_store(self, key: str, name: str) -> dict:
+        """A Microsoft Store app on the laptop (key store:<family>): removed for everyone, as SYSTEM, and no longer
+        added for new people."""
+        fam = key[len("store:"):]
+        fn = getattr(self.x, "remove_family", None)
+        if not callable(fn):
+            return {"ok": False, "message": f"{name}: this agent can't uninstall Microsoft Store apps."}
+        log.info("Uninstalling %s (Microsoft Store app %s) for everyone, as SYSTEM", name, fam)
+        r = fn(fam)
+        self._refresh_store()
+        listed = any(isinstance(a, dict) and a.get("key") == key for a in self.agent.state.get("store_apps") or [])
+        ok = bool(r.get("ok")) and not listed
+        message = str(r.get("message") or "")
+        if r.get("ok") and listed:
+            message = "Windows still lists it after removing it. A restart may finish it"
+        elif not r.get("ok") and not listed and r.get("exit_code") == 3:
+            ok, message = True, "Uninstalled for everyone"
+        self.agent.next["apps"] = 0.0
+        log.info("%s: %s", name, message)
+        return {"ok": ok, "exit_code": r.get("exit_code"), "message": f"{name}: {message}"[:500],
+                "details": {"keys": [key], "how": "package", "output": str(r.get("output") or "")[-1500:],
+                            "entries": [{"key": key, "ok": ok, "exit_code": r.get("exit_code"), "how": "package",
+                                         "message": message}]}}
+
+    def _refresh_store(self) -> None:
+        """Read the Microsoft Store apps for everyone again now (otherwise every STORE_SECONDS)."""
+        fn = getattr(self.agent.collector.w, "store_apps", None)
+        if not callable(fn):
+            return
+        try:
+            apps = fn()
+        except Exception as exc:  # noqa: BLE001 - the next regular read shows it
+            log.warning("Could not list Microsoft Store apps again: %s", str(exc)[:200])
+            return
+        with self.agent.state_lock:
+            self.agent.state["store_apps"] = apps
+            self.agent.state["store_apps_utc"] = _iso()
+
+    def _uninstall_own(self, key: str, name: str, job: dict) -> dict:
+        """An app in one person's own profile (key u:<SID>:<entry>, or u:<SID>:pkg:<family> for an app package).
+
+        Its uninstaller never runs as SYSTEM (the person can change it, mine.py): their IO Store app runs it, as them,
+        silently, while they are signed in. An app package can also be removed for them as SYSTEM (Windows removes
+        it, nothing of theirs runs), also when they are not signed in."""
+        m = re.fullmatch(r"u:(s-1-[0-9-]{5,120}):([^\\/]{1,190})", key, re.IGNORECASE)
+        if not m:
+            return {"ok": False, "message": f"{name}: this is not an app in a person's own profile."}
+        sid, sub = m.group(1).lower(), m.group(2)
+        package = sub.lower().startswith("pkg:")
+        details: dict = {"keys": [key], "sid": sid}
+        res: dict = {}
+        if self._signed_in_sid() == sid:
+            pl = dict(job.get("payload") or {}, user_sid=sid, name=name)
+            res = self._as_person(dict(job, payload=pl), "remove_own", key=key, silent=True)
+            details["steps"] = res.get("steps") or []
+            details["how"] = "as the person, by their IO Store app"
+        if res.get("ok"):
+            message = "uninstalled from the person's own profile (as them, by their IO Store app)"
+        elif package:
+            fn = getattr(self.x, "remove_family", None)
+            if not callable(fn):
+                return {"ok": False, "message": f"{name}: this agent can't uninstall app packages.", "details": details}
+            log.info("Uninstalling %s (app package) for %s, as SYSTEM", name, sid)
+            r = fn(sub[len("pkg:"):], sid=sid.upper())
+            res = {"ok": bool(r.get("ok")), "exit_code": r.get("exit_code")}
+            details.update(how="package", output=str(r.get("output") or "")[-1500:])
+            message = str(r.get("message") or "")
+            if res["ok"]:
+                with self.agent.state_lock:          # a person who is not signed in: their list is read at sign-in
+                    pk = (self.agent.state.get("user_packages") or {}).get(sid)
+                    if isinstance(pk, list):
+                        pk[:] = [a for a in pk if not (isinstance(a, dict) and a.get("key") == key)]
+                self.agent._save_state()
+        elif res:
+            message = str(res.get("message") or "it was not uninstalled")
+        else:
+            res = {"ok": False, "exit_code": None, "problem": "person_away"}
+            message = ("it is in one person's own profile, so it is uninstalled as them, by their IO Store app "
+                       "(never as SYSTEM), and they are not signed in on the laptop now. Try again when they are")
+        if res.get("problem"):
+            details["problem"] = res["problem"]
+        self.agent.next["apps"] = 0.0
+        log.info("%s: %s", name, message)
+        return {"ok": bool(res.get("ok")), "exit_code": res.get("exit_code"),
+                "message": (message if message.lower().startswith(name.lower()) else f"{name}: {message}")[:500],
+                "details": details}
 
     def _gone(self, keys: list[str], every: bool = True, seconds: float | None = None) -> bool:
         """Wait until the installed-apps entries are gone (some uninstallers finish in the background). With

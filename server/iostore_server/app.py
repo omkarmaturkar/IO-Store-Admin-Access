@@ -219,6 +219,7 @@ class Housekeeping(threading.Thread):
                     store.recheck_auto_detect(self.db)   # names found under older, wider rules are checked again
                 if rounds % 10 == 1:
                     store.auto_detect(self.db)       # new laptops report new apps: find names still missing
+                    store.better_icons(self.db)      # a website's or company's logo -> the app's own icon (rc.30)
                 if rounds % 10 == 0:
                     security.remove_old_sessions(self.db, self.cfg)
                     agentapi.clean_old_ids(self.db)

@@ -47,7 +47,7 @@ import re
 import threading
 import time
 
-from . import VERSION
+from . import VERSION, laptopprefs
 from .client import ServerError
 from .wingettext import version_newer
 
@@ -574,6 +574,8 @@ class AppApi:
         pol = pol if isinstance(pol, dict) else {}
         rule = rules.get("rule") if rules.get("rule") in ("person", "auto", "it") else \
             pol.get("rule") if pol.get("rule") in ("person", "auto", "it") else "person"
+        if callable(getattr(self.work, "auto_held", None)) and self.work.auto_held() == "auto_off":
+            rule = "person"                      # the person turned automatic updates off: they decide here (rc.30)
         held = {str(h).lower() for h in (rules.get("hold") or pol.get("hold") or []) if isinstance(h, str)}
         rows_fn = getattr(self.work, "other_rows", None)
         if rule == "it" or not callable(rows_fn):
@@ -680,6 +682,8 @@ class AppApi:
         found_for = getattr(self.work, "update_for", None)
         waits_for = getattr(self.work, "close_waits_for", None)
         waits = waits_for(sid or "") if callable(waits_for) else {}
+        held_fn = getattr(self.work, "auto_held", None)
+        mine_rules = callable(held_fn) and held_fn() == "auto_off"     # automatic updates off here (Settings)
         out = []
         for a in apps:
             b = {k: v for k, v in a.items() if k not in ("winget_id", "detect", "rollout", "from_file")}
@@ -696,6 +700,8 @@ class AppApi:
                     newer(str(a.get("version") or ""), b["installed_version"]):
                 avail = str(a.get("version") or "")
             rule = a.get("updates") or "person"
+            if rule == "auto" and mine_rules:
+                rule = "person"                  # automatic updates turned off here: the person presses Update
             b["available_version"] = avail if b["installed"] else ""
             b["update"] = bool(b["available_version"]) and rule == "person"          # the person clicks Update
             b["update_auto"] = bool(b["available_version"]) and rule == "auto"       # it comes by itself
@@ -1004,6 +1010,40 @@ class AppApi:
         return self._send_request(caller, {"kind": "uninstall", "entry_key": a["key"], "app_name": a.get("name", ""),
                                            "reason": _text(data.get("reason"), 500), **self._extras(data)})
 
+    # ------------------------------------------------------------------ Settings (rc.30): the laptop's update choices
+    def _settings(self) -> dict:
+        with self.agent.state_lock:
+            p = laptopprefs.report(self.work.state)
+            p["held"] = laptopprefs.held(self.work.state)
+        p["held_text"] = laptopprefs.WHY.get(p["held"], "")
+        return p
+
+    def op_settings(self, data: dict, caller: dict) -> dict:
+        """The Settings page: automatic updates, waiting on a metered connection, and whether it is metered now."""
+        return {"laptop": self._settings()}
+
+    def op_set_settings(self, data: dict, caller: dict) -> dict:
+        """The person changed a choice for this laptop (any person signed in here may: it is their laptop)."""
+        want = {k: data[k] for k in ("auto_updates", "hold_metered") if isinstance(data.get(k), bool)}
+        if not want:
+            raise AppError("Nothing to change.", "bad_value")
+        who = str(caller.get("display_name") or caller.get("account") or "")
+        _cur, changed = self.work.change_prefs(want, who)
+        for k in changed:
+            log.info("Settings: %s turned %s by %s", "automatic updates" if k == "auto_updates" else
+                     "waiting on a metered connection", "on" if want[k] else "off", caller.get("account"))
+        self.bump(store=True)                  # Update buttons come (or go) on the Updates page at once
+        return {"laptop": self._settings(), "changed": changed}
+
+    def op_net_cost(self, data: dict, caller: dict) -> dict:
+        """The person's IO Store app read whether the connection is metered (Windows' connection cost)."""
+        kind = str(data.get("kind") or "")[:40]
+        value = data.get("metered") if isinstance(data.get("metered"), bool) else None
+        if self.work.set_metered(value, kind):
+            log.info("Connection: %s (%s)", "metered" if value else "not metered" if value is False else "not known", kind)
+            self.bump(store=True)
+        return {}
+
     def op_apps_changed(self, data: dict, caller: dict) -> dict:
         """The IO Store app uninstalled an app from the person's profile: read the installed apps again now."""
         self.agent.next["apps"] = 0.0
@@ -1068,4 +1108,7 @@ OPS = {
     "apps_changed": AppApi.op_apps_changed,
     "check_updates": AppApi.op_check_updates,
     "fix": AppApi.op_fix,
+    "settings": AppApi.op_settings,
+    "set_settings": AppApi.op_set_settings,
+    "net_cost": AppApi.op_net_cost,
 }

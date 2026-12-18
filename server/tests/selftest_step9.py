@@ -11,7 +11,7 @@ Part A checks: admin time watched by the server (a laptop gone silent, an end no
 changes during admin time rated), the agent's second clean-up (its task, its run when the agent is stopped, a task
 removed during admin time), password sign-ins as red alerts, the go-live checks, licences, the weekly summary, the
 encrypted copy to SharePoint (a pretend Microsoft on port 8699) and opening it with the recovery key, keeping the
-activity log (archive and trim, SQLite and PostgreSQL), Fix a problem, What IO Store collects, and the panel's pages.
+activity log (archive and trim, SQLite and PostgreSQL), Fix a problem, and the panel's pages.
 """
 
 from __future__ import annotations
@@ -687,7 +687,7 @@ def fake(args) -> int:
               st == 400 and st2 == 200 and retention.months(db) == 36
               and "log_keep_months=retention.months(db)" in (SRC / "iostore_server" / "agentapi.py").read_text(encoding="utf-8"))
 
-        # ------------------------------------------------------------ Fix a problem, What IO Store collects
+        # ------------------------------------------------------------ Fix a problem
         from iostore_agent import selffix
         calls = []
 
@@ -732,11 +732,11 @@ def fake(args) -> int:
                   and stopped == [1] and not cache.exists(), f"{rd['message']} | {rt['message']}")
             apijs = (Path(args.app_src) / "iostore_app" / "ui" / "app.js").read_text(encoding="utf-8")
             winpy = (Path(args.app_src) / "iostore_app" / "window.py").read_text(encoding="utf-8")
-            check("The IO Store app: My laptop has Fix a problem yourself and What IO Store collects (with how long it "
-                  "is kept); each repair is in IT's activity log",
-                  all(x in apijs for x in ("Fix a problem yourself", "What IO Store collects", "Free up disk space",
-                                            "Fix Microsoft Teams", "Fix printing", "log_keep_months",
-                                            "never reads your files"))
+            check("The IO Store app: My laptop has Fix a problem yourself (What IO Store collects is not shown to "
+                  "staff any more, rc.30); each repair is in IT's activity log",
+                  all(x in apijs for x in ("Fix a problem yourself", "Free up disk space", "Fix Microsoft Teams",
+                                            "Fix printing"))
+                  and "What IO Store collects" not in apijs and "collectCard" not in apijs
                   and '"fix": AppApi.op_fix' in appapi and "SELF_FIX" in appapi and "def fix(self, action)" in winpy)
         else:
             check("The agent answers the IO Store app's Fix a problem, and logs each repair",

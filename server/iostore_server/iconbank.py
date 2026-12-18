@@ -108,6 +108,11 @@ def from_agent(db: Database, device: dict, data: dict) -> dict:
     if saved:
         from . import live
         live.LIVE.event_recorded()          # the panel shows the icons at once
+        try:
+            store.better_icons(db)          # an IO Store app with a website's or a company's logo gets its own icon
+        except Exception:  # noqa: BLE001 - the icons are saved; the housekeeping tries again
+            import logging
+            logging.getLogger("iostore.icons").exception("IO Store icons could not be improved")
     return {"ok": True, "saved": saved, "refused": refused}
 
 

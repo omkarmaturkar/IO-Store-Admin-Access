@@ -156,12 +156,14 @@ def _kill_tree(pid: int) -> None:
 
 
 def remove_own(job: dict, ask, log, uninstall=None) -> dict:
-    """The agent updated an app for everyone: remove the person's own older copy (an entry in their own profile),
-    as them. exit_code 0: removed; 740: its uninstaller asks for admin rights (not started); 1: not removed."""
+    """Remove an app in the person's own profile, as them: their own older copy after the agent updated the app for
+    everyone, or an app IT uninstalls from the laptop's page in the panel (silent: never its uninstaller's window).
+    exit_code 0: removed; 740: its uninstaller asks for admin rights (not started); 1: not removed."""
     jid = job.get("id")
     if uninstall is None:
         from .mine import uninstall
-    r = uninstall(str(job.get("key") or ""), log)
+    key = str(job.get("key") or "")
+    r = uninstall(key, log, silent=True) if job.get("silent") else uninstall(key, log)
     code = 0 if r.get("ok") else 740 if r.get("code") == "needs_admin" else 1
     result = {"id": jid, "exit_code": code, "output": str(r.get("message") or r.get("error") or "")[:400]}
     ask("person_job_done", result)
@@ -171,7 +173,8 @@ def remove_own(job: dict, ask, log, uninstall=None) -> dict:
 def run(job: dict, ask, log, popen=subprocess.Popen, winget=find_winget, seconds: int = RUN_SECONDS) -> dict:
     """Run one job the agent handed to this person. ask(op, data) talks to the agent. Returns what was sent."""
     jid = job.get("id")
-    if not isinstance(jid, int) or not ID_RE.match(str(job.get("winget_id") or "")):
+    own = job.get("action") == "remove_own"            # an entry of the person's own apps: no winget ID needed
+    if not isinstance(jid, int) or (not own and not ID_RE.match(str(job.get("winget_id") or ""))):
         return {}
     started = ask("person_job_start", {"id": jid})
     if not started.get("ok"):

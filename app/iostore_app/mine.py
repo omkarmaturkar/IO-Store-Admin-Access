@@ -90,8 +90,10 @@ def program_of(cmd: str) -> str:
     return m.group(1) if m else t.split(" ", 1)[0]
 
 
-def uninstall(key: str, log) -> dict:
-    """Uninstall the entry as the person. Answers like the agent: {"ok", "error"|"message", "code"}."""
+def uninstall(key: str, log, silent: bool = False) -> dict:
+    """Uninstall the entry as the person. Answers like the agent: {"ok", "error"|"message", "code"}.
+
+    silent: IT asked from the panel, so an uninstaller that only has a window (questions) is not started."""
     m = KEY_RE.match(str(key or ""))
     if not m:
         log.warning("Not uninstalling %s: it is not an app in the person's own profile", str(key or "")[:120])
@@ -111,6 +113,11 @@ def uninstall(key: str, log) -> dict:
     if not cmd:
         log.warning("Not uninstalling %s: it has no uninstall command", name)
         return {"ok": False, "error": f"{name} has no uninstaller. Ask IT.", "code": "no_uninstaller"}
+    if silent and how == "window":
+        log.info("Not uninstalling %s for IT: its uninstaller has no silent form (it opens a window)", name)
+        return {"ok": False, "code": "no_silent",
+                "error": f"{name} has no silent uninstaller, so IT can't remove it without someone at the laptop. The "
+                         "person can uninstall it themselves (no admin rights needed): IO Store, My apps."}
     if how != "msi" and peinfo.asks_admin(program_of(cmd)):
         log.info("Not uninstalling %s: its uninstaller asks for admin rights (no admin window from the IO Store)", name)
         return {"ok": False, "code": "needs_admin",

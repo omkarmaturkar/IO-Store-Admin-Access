@@ -679,6 +679,14 @@ MIGRATIONS: dict[int, list[str]] = {
         "UPDATE admin_sessions SET review_utc=ended_utc WHERE ended_utc IS NOT NULL",
         "ALTER TABLE store_apps ADD COLUMN licences INTEGER",
     ],
+    20: [
+        # what the person chose in the IO Store app's Settings for the whole laptop (laptopprefs.py): automatic
+        # updates on or off, waiting on a metered connection, and whether the laptop is on one now (JSON)
+        "ALTER TABLE devices ADD COLUMN prefs_json TEXT",
+        # where an IO Store app's icon came from (store.better_icons): it (a file IT chose: never replaced), website
+        # (Check found no laptop with the app: often the company's logo), laptop (as Windows shows the installed app)
+        "ALTER TABLE store_apps ADD COLUMN icon_from TEXT",
+    ],
 }
 
 # migrations that make a table again that other tables refer to: run with foreign key checks off (SQLite's own

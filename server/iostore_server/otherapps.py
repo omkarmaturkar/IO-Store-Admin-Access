@@ -10,9 +10,15 @@ An IT owner decides in the panel (Settings, Installed apps):
     protected   apps people can't uninstall, one per line: a part of the app's name (for example FortiClient),
                 or publisher: and the start of the publisher's name (for example publisher:Intel, for drivers)
 
-IT can uninstall any of them from the laptop's page in the panel. Every uninstall is in the activity log.
-Apps installed only for one person (not for everyone) are not listed: Windows lets the person remove those
-without admin rights.
+IT can uninstall every app on the laptop's page in the panel (Installed apps), always silently:
+    m64:/m32:   installed for everyone: its own silent uninstaller, as SYSTEM
+    store:      a Microsoft Store app: removed for everyone, as SYSTEM (Remove-AppxPackage -AllUsers), and no longer
+                added for new people
+    u:<SID>:    in one person's own profile: their IO Store app runs its uninstaller, as them, while they are
+                signed in (never as SYSTEM: the person can change it); an app package (u:<SID>:pkg:) is also
+                removed for them as SYSTEM when they are not signed in
+Only what the IO Store, Intune or Windows needs to work is kept (KEEP): the panel says why instead of a button.
+Every uninstall is in the activity log, and a failed one shows its reason on the row.
 """
 
 from __future__ import annotations
@@ -27,6 +33,17 @@ KEY = "other_apps"
 LINES_MAX = 100
 LINE_MAX = 100
 ENTRY_KEY_RE = re.compile(r"^m(64|32):[^\\/]{1,190}$")
+IT_KEY_RE = re.compile(r"^(m(64|32):[^\\/]{1,190}|store:[a-z0-9.\-]{2,50}_[a-z0-9]{13}|u:s-1-[0-9-]{5,120}:[^\\/]{1,190})$")
+LAST_DAYS = 7          # a failed uninstall shows its reason on the row this long (until it is tried again)
+# what IT can't uninstall from the panel (the IO Store, Intune or Windows needs it): key part or name, and why
+KEEP = [
+    ("store:microsoft.desktopappinstaller_", "", "Kept: the IO Store needs it (winget)"),
+    ("store:microsoft.windowsstore_", "", "Kept: Windows needs it"),
+    ("store:microsoft.storepurchaseapp_", "", "Kept: Windows needs it"),
+    ("store:microsoft.sechealthui_", "", "Kept: Windows Security"),
+    ("", "microsoft edge webview2 runtime", "Kept: the IO Store app needs it"),
+    ("", "microsoft intune management extension", "Kept: Intune needs it"),
+]
 DEFAULT_PROTECTED = [
     "IO Store",
     "Microsoft Intune",
@@ -128,10 +145,20 @@ def is_protected(rules: dict, name: str, publisher: str = "") -> bool:
     return False
 
 
-def _entry(c, device_id: int, key) -> dict:
-    if not isinstance(key, str) or not ENTRY_KEY_RE.match(key):
+def kept(key: str, name: str) -> str:
+    """Why IT can't uninstall this app from the panel, or "" (KEEP)."""
+    k, n = (key or "").lower(), (name or "").lower().strip()
+    for part, named, why in KEEP:
+        if (part and k.startswith(part)) or (named and n.startswith(named)):
+            return why
+    return ""
+
+
+def _entry(c, device_id: int, key, by_it: bool = False) -> dict:
+    """An app the laptop reported. The person (IO Store app) only apps installed for everyone; IT every app."""
+    if not isinstance(key, str) or not (IT_KEY_RE if by_it else ENTRY_KEY_RE).match(key):
         raise OtherAppsError("This is not an app from the laptop's installed apps list.", 400, "bad_key")
-    r = c.execute("SELECT * FROM device_apps WHERE device_id=? AND app_key=? AND scope='machine'",
+    r = c.execute("SELECT * FROM device_apps WHERE device_id=? AND app_key=?" + ("" if by_it else " AND scope='machine'"),
                   (device_id, key)).fetchone()
     if r is None:
         raise OtherAppsError("This app is not in the laptop's list of installed apps (any more). Refresh and try "
@@ -150,7 +177,7 @@ def _busy(c, device_id: int, key: str) -> bool:
 def _job(c, device_id: int, entry: dict, actor: str, person_id, request_id: int | None = None) -> int:
     from .approvals import _new_job
     payload = {"entry_key": entry["app_key"], "name": entry["name"], "publisher": entry["publisher"] or "",
-               "person_id": person_id, "asked_by": actor, "other": True}
+               "person_id": person_id, "asked_by": actor, "other": True, "entry_scope": entry.get("scope") or "machine"}
     return _new_job(c, device_id, "uninstall", payload, actor, request_id=request_id)
 
 
@@ -185,13 +212,19 @@ def uninstall_by_it(db: Database, device_id: int, key, actor: str) -> dict:
         dev = c.execute("SELECT * FROM devices WHERE id=? AND status='active'", (device_id,)).fetchone()
         if dev is None:
             raise OtherAppsError("This laptop does not exist or was removed.", 404)
-        entry = _entry(c, device_id, key)
+        entry = _entry(c, device_id, key, by_it=True)
+        why = kept(entry["app_key"], entry["name"])
+        if why:
+            raise OtherAppsError(f"{entry['name']} stays on the laptops: {why[len('Kept: '):]}.", 409, "kept")
         if _busy(c, device_id, entry["app_key"]):
             raise OtherAppsError(f"{entry['name']} is already being uninstalled.", 409, "busy")
         jid = _job(c, device_id, entry, actor, dev["person_id"])
-    audit.record(db, "STORE_UNINSTALL_ASKED", f"{actor} asked to uninstall {entry['name']} on {dev['name']}",
+    where = {"store": " (Microsoft Store app, for everyone)", "user": " (in one person's own profile)"}.get(
+        entry.get("scope") or "", "")
+    audit.record(db, "STORE_UNINSTALL_ASKED", f"{actor} asked to uninstall {entry['name']} on {dev['name']}{where}",
                  actor=actor, device_id=device_id, person_id=dev["person_id"],
-                 details={"job_id": jid, "entry_key": entry["app_key"], "name": entry["name"]})
+                 details={"job_id": jid, "entry_key": entry["app_key"], "name": entry["name"],
+                          "scope": entry.get("scope")})
     from . import live
     live.LIVE.device(device_id)
     return {"ok": True, "job_id": jid}
@@ -206,6 +239,23 @@ def busy_keys(db: Database, device_id: int) -> dict[str, str]:
             k = json.loads(j["payload"] or "{}").get("entry_key")
             if k:
                 out[k] = "uninstalling"
+    return out
+
+
+def last_tries(db: Database, device_id: int) -> dict[str, dict]:
+    """For the panel: the last uninstall of each app on the laptop that ended in the last LAST_DAYS days (the
+    newest per app): {"ok", "result", "utc"}. A failed one shows its reason on the app's row."""
+    from datetime import datetime, timedelta, timezone
+    since = (datetime.now(timezone.utc) - timedelta(days=LAST_DAYS)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    out: dict[str, dict] = {}
+    with db.conn() as c:
+        for j in c.execute("SELECT payload, status, result, finished_utc FROM jobs WHERE device_id=? AND kind='uninstall' "
+                           "AND status IN ('done','failed') AND finished_utc >= ? ORDER BY id DESC",
+                           (device_id, since)).fetchall():
+            k = json.loads(j["payload"] or "{}").get("entry_key")
+            if k and k not in out:
+                out[k] = {"ok": j["status"] == "done", "result": str(j["result"] or "")[:300],
+                          "utc": j["finished_utc"]}
     return out
 
 

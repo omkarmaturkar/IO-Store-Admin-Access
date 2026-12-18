@@ -957,7 +957,9 @@
   }
   // ---- an update that waits because the app is open (like the Microsoft Store): it runs the moment the app is
   // closed. Close and update: the small icon next to the clock closes it the normal way, updates it, opens it again.
-  function dayText(d) {
+  // a day and a time for a Date ("today at 17:30", "21 Dec at 17:30"). Its own name: it once shared the name dayText
+  // with the day of a text date (above), replaced it, and the app's page stopped after its top card (rc.30)
+  function dayAtText(d) {
     var now = new Date();
     return d.toDateString() === now.toDateString() ? "today at " + hm(d) : d.getDate() + " " + MONTHS[d.getMonth()] + " at " + hm(d);
   }
@@ -972,7 +974,7 @@
     var text = w.still_open && w.still_open.length ? name + " is still open. It may be asking you to save something: finish there and close it. The update starts by itself."
       : at ? "IT set this update to run now. Save your work in " + name + ": it closes at " + hm(at) + " and opens again after the update."
       : w.in_use ? "Windows says " + name + " is in use. The IO Store tries again in a while; restarting the laptop also lets it update."
-      : until ? name + " is open. It updates as soon as you close it. If it stays open, it is closed for the update " + dayText(until) + " (IT's rule); you are told 15 minutes before."
+      : until ? name + " is open. It updates as soon as you close it. If it stays open, it is closed for the update " + dayAtText(until) + " (IT's rule); you are told 15 minutes before."
       : name + " is open. It updates as soon as you close it.";
     return h("div", { class: "note" + (w.still_open && w.still_open.length || at ? " warn" : ""), style: "margin:8px 0 0" }, text);
   }
@@ -2023,7 +2025,7 @@
         S.notifyAsked = true;
         call("notifications").then(function (r) { if (r && r.ok) { S.notify = r; S.key = ""; updatePage(); } });
       }
-      var key = JSON.stringify([!!S.apps, S.appsErr, st, othersRule(), others, recent, S.notify, list.map(function (a) {
+      var key = JSON.stringify([!!S.apps, S.appsErr, st, othersRule(), others, recent, S.notify, S.settings && S.settings.held, list.map(function (a) {
         return [a.id, newVersion(a), a.installed_version, a.update, a.update_auto, a.update_when, a.update_stopped, a.busy, a.progress, a.whats_new, a.icon_sha256, (rowsFor(a.id)[0] || {}).status, a.wait_close];
       })]);
       if (key === S.key) return;
@@ -2032,6 +2034,14 @@
       if (!S.apps) { updBox.appendChild(h("div", { class: "card empty" }, S.appsErr || "Checking for updates...")); return; }
       var nn = notifyNote();
       if (nn) updBox.appendChild(nn);
+      var held = S.settings && S.settings.held;
+      if (held) {
+        updBox.appendChild(h("div", { class: "card hrow warn solo" }, h("span", { class: "hdot", "aria-hidden": "true" }),
+          h("div", { class: "htext" }, h("div", { class: "ht" }, held === "auto_off" ? "Automatic updates are off" : "On a metered connection"),
+            h("div", { class: "hs" }, held === "auto_off" ? "Nothing updates by itself on this laptop. Update the apps you want below."
+              : "Automatic updates wait until this laptop is not on a mobile hotspot or metered Wi-Fi. You can still update apps below.")),
+          h("button", { type: "button", class: "btn small", onclick: function () { go("settings"); } }, "Settings")));
+      }
       function recentBox() {
         if (!recent.length) return null;
         var rb = h("div", null, h("div", { class: "sechead" }, h("h2", null, "Recently updated")),
@@ -2166,7 +2176,6 @@
           : "If Microsoft Defender, BitLocker or the Windows Firewall is off when you ask for admin time, IT sees it with your request."));
       }
       lapBox.appendChild(fixCard());
-      lapBox.appendChild(collectCard(hd.log_keep_months || 24));
       // the IO Store's version is not in the menu; IT support may ask for it, so it is here, quietly
       if (S.about && S.about.version) lapBox.appendChild(h("p", { class: "note", style: "margin-top:18px" }, "IO Store version " + S.about.version));
     }
@@ -2197,25 +2206,105 @@
     return h("div", null, h("div", { class: "sechead" }, h("h2", null, "Fix a problem yourself")), list);
   }
 
-  // ---- My laptop: what IO Store collects (the notice IT gives to staff)
-  function collectCard(months) {
-    var items = [
-      ["About this laptop", "its name, model and serial number, the Windows version, the last restart and the free disk space."],
-      ["Who signs in", "your work account (name and email) while you are signed in, so IT knows whose laptop it is."],
-      ["Protection", "whether Microsoft Defender, BitLocker and the Windows Firewall are on, and Defender's exclusions."],
-      ["Apps and settings", "the installed apps and their versions, services, drivers, scheduled tasks, programs that start with Windows, PATH, local accounts and who is in Administrators."],
-      ["Admin time", "when you had admin rights, why you asked, the programs you opened with them and what changed on the laptop in that time."],
-      ["Your requests", "the apps and admin time you asked for, IT's answer, and the repairs you ran on this page."]
-    ];
-    var ul = h("ul", { class: "plain" });
-    items.forEach(function (i) { ul.appendChild(h("li", null, h("b", null, i[0] + ": "), i[1])); });
-    return h("div", null, h("div", { class: "sechead" }, h("h2", null, "What IO Store collects")),
-      h("div", { class: "card pad" },
-        h("p", { class: "about" }, "To keep laptops safe and up to date, IO Store tells Info Origin IT:"), ul,
-        h("p", { class: "about" }, "It never reads your files, emails, chats, browsing, keystrokes or screen. Only IT can see this, in the IO Store admin panel. " +
-          "It is kept for " + months + " months, then archived."),
-        h("p", { class: "note" }, "Questions: ask IT.")));
+
+  // ---- Settings (rc.30), like the Microsoft Store's: app updates for this laptop (the agent keeps them and tells
+  // IT), notifications and colours for you (app.json), and about and help
+  var setBox;
+  function refreshSettings() {
+    return callWithin(20000, "settings").then(function (r) {
+      if (r.ok) { S.settings = r.laptop || null; S.settingsErr = ""; }
+      else { S.settingsErr = r.error || "The settings could not be read."; }
+      if (S.page === "settings" || S.page === "updates") updatePage();
+    });
   }
+  function switchBtn(on, label, fn) {
+    var b = h("button", { type: "button", class: "sw", role: "switch", "aria-checked": on ? "true" : "false", "aria-label": label });
+    b.addEventListener("click", function () { fn(b.getAttribute("aria-checked") !== "true", b); });
+    return b;
+  }
+  function settingRow(title, text, control) {
+    return h("div", { class: "srow" }, h("div", { style: "min-width:0" }, h("div", { class: "stt" }, title),
+      text ? h("div", { class: "ss" }, text) : null), control || null);
+  }
+  function setLaptop(name, value, b) {
+    b.disabled = true;
+    var d = {};
+    d[name] = value;
+    callWithin(20000, "set_settings", d).then(function (r) {
+      b.disabled = false;
+      if (!r.ok) { toast(r.error || "It could not be changed. Try again.", "bad"); return; }
+      S.settings = r.laptop || S.settings;
+      S.key = "";
+      updatePage();
+      refreshStore(true);
+      if (name === "auto_updates") {
+        toast(value ? "Apps update by themselves again." : "Automatic updates are off. Update apps yourself on the Updates page.", "ok");
+      }
+    });
+  }
+  function setMine(name, value, b) {
+    if (b) b.disabled = true;
+    return call("set_pref", name, value).then(function (r) {
+      if (b) b.disabled = false;
+      if (!r.ok) { toast("It could not be saved. Try again.", "bad"); return; }
+      S.about.prefs = r.prefs || S.about.prefs;
+      S.key = "";
+      updatePage();
+    });
+  }
+  PAGES.settings = {
+    render: function (view) {
+      setBox = h("div");
+      add(view, [head("Settings", "How the IO Store works on this laptop."), setBox]);
+      refreshSettings();
+    },
+    update: function () {
+      if (!setBox) return;
+      var p = S.settings, prefs = (S.about && S.about.prefs) || {};
+      var st = S.status || {};
+      var key = JSON.stringify([p, S.settingsErr, prefs.theme, prefs.notify_apps, st.laptop, st.support, st.user,
+        S.about && S.about.version]);
+      if (key === S.key) return;
+      S.key = key;
+      clear(setBox);
+      var upd = h("div", { class: "card hlist" });
+      if (!p) upd.appendChild(h("div", { class: "empty" }, S.settingsErr || "Loading..."));
+      else {
+        upd.appendChild(settingRow("Update apps automatically", p.auto_updates
+          ? "New versions install by themselves, the way IT set each app up. Turn it off to decide yourself when each app updates."
+          : "Off: nothing updates by itself on this laptop, and IT doesn't update apps here. Update them yourself on the Updates page." +
+            (p.by ? " Turned off by " + p.by + (p.utc ? ", " + dayText(p.utc) : "") + "." : ""),
+          switchBtn(p.auto_updates, "Update apps automatically", function (v, b) { setLaptop("auto_updates", v, b); })));
+        upd.appendChild(settingRow("Wait on a metered connection",
+          "Automatic updates wait while this laptop uses a mobile hotspot or metered Wi-Fi." +
+            (p.metered === true ? " It is on one now." : p.metered === false ? " It is not on one now." : ""),
+          switchBtn(p.hold_metered, "Wait on a metered connection", function (v, b) { setLaptop("hold_metered", v, b); })));
+      }
+      var notes = h("div", { class: "card hlist" }, settingRow("Apps installed, updated or uninstalled",
+        "A notification when an app is ready, updated or removed. Problems, IT's answers and admin time are always shown.",
+        switchBtn(prefs.notify_apps !== false, "Notifications for apps", function (v, b) { setMine("notify_apps", v, b); })));
+      var mode = h("div", { class: "mode three", role: "group", "aria-label": "Colours" });
+      [["dark", "Dark"], ["light", "Light"], ["system", "Same as Windows"]].forEach(function (m) {
+        var on = (prefs.theme === "light" || prefs.theme === "system" ? prefs.theme : "dark") === m[0];
+        mode.appendChild(h("button", { type: "button", "aria-pressed": on ? "true" : "false",
+          onclick: function () { setTheme(m[0]); setMine("theme", m[0]); } }, m[1]));
+      });
+      var look = h("div", { class: "card hlist" }, settingRow("Colours",
+        "Dark is the Midnight star sky, Light is pale blue, and Same as Windows follows your Windows colours.", mode));
+      var sup = st.support || {};
+      var help = [sup.support_email ? "Email " + sup.support_email : "", sup.support_phone ? "phone " + sup.support_phone : "",
+        sup.support_url || ""].filter(Boolean).join(", ");
+      var who = st.user && st.user.display_name ? ", signed in as " + st.user.display_name : "";
+      var about = h("div", { class: "card hlist" },
+        settingRow("IO Store", "Version " + ((S.about && S.about.version) || "") + ". Made by Info Origin IT for Info Origin's laptops."),
+        settingRow("This laptop", (st.laptop || "This laptop") + who + "."),
+        settingRow("Help from IT", help ? help + "." : "Ask Info Origin IT."));
+      add(setBox, [h("div", { class: "sechead" }, h("h2", null, "App updates")), upd,
+        h("div", { class: "sechead" }, h("h2", null, "Notifications")), notes,
+        h("div", { class: "sechead" }, h("h2", null, "Appearance")), look,
+        h("div", { class: "sechead" }, h("h2", null, "About and help")), about]);
+    }
+  };
 
   // ---- My requests: two tabs (still open, finished), each request with a line of its steps
   var reqBox;
@@ -2409,10 +2498,14 @@
   };
 
   // ------------------------------------------------------------------ theme and start
+  // Dark, Light, or the same as Windows (Settings, Appearance); "system" follows Windows when it changes
+  var themeNow = "dark", themeMq = window.matchMedia ? window.matchMedia("(prefers-color-scheme: dark)") : null;
   function setTheme(t) {
-    $("root").classList.toggle("day", t === "light");
-    $("darkBtn").setAttribute("aria-pressed", t === "light" ? "false" : "true");
-    $("lightBtn").setAttribute("aria-pressed", t === "light" ? "true" : "false");
+    themeNow = t === "light" || t === "system" ? t : "dark";
+    $("root").classList.toggle("day", themeNow === "light" || (themeNow === "system" && !!themeMq && !themeMq.matches));
+  }
+  if (themeMq && themeMq.addEventListener) {
+    themeMq.addEventListener("change", function () { if (themeNow === "system") setTheme("system"); });
   }
 
   // Live: the agent answers "wait" as soon as something changes (IT decided, an app installed, admin time
@@ -2473,11 +2566,9 @@
       if (a.logo) { $("logo").src = a.logo; $("logo").hidden = false; }
       if (a.logo_day || a.logo) { $("logoDay").src = a.logo_day || a.logo; $("logoDay").hidden = false; }
       setTheme(a.prefs && a.prefs.theme);
-      $("darkBtn").addEventListener("click", function () { setTheme("dark"); call("set_pref", "theme", "dark"); });
       $("bannerBtn").addEventListener("click", function () {
         if ($("bannerBtn").getAttribute("data-mode") === "repair") repairNow(); else retryNow();
       });
-      $("lightBtn").addEventListener("click", function () { setTheme("light"); call("set_pref", "theme", "light"); });
       Array.prototype.forEach.call(document.querySelectorAll(".nv"), function (b) {
         b.addEventListener("click", function () { go(b.getAttribute("data-page")); });
       });
@@ -2500,6 +2591,7 @@
       });
       go(a.page || "store");
       minePoll();                         // own-profile uninstalls still running (the page was reloaded)
+      refreshSettings();                  // automatic updates on or off here (the Updates page says so)
       refreshHealth(false);
       Promise.all([refreshStatus(), refreshStore(), refreshRequests(false)]).then(function () {
         timers.requests = Date.now() + (anyOpen() ? 8000 : 30000);

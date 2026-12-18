@@ -11,6 +11,14 @@ from __future__ import annotations
 import re
 from datetime import datetime, timezone
 
+# a notification that an app is installed, updated or uninstalled: Settings, Notifications can turn these off
+# (rc.30). Problems, IT's answers, admin time, restarts and IT's deadlines to close an app always show.
+APP_DONE = re.compile(r" (is installed|is updated|is uninstalled|updates when you close it)$")
+
+
+def is_app_done(n: dict) -> bool:
+    return bool(APP_DONE.search(str(n.get("title") or "")))
+
 WARN_MINUTES = 5
 
 

@@ -409,6 +409,8 @@ MIGRATIONS: dict[int, list[str]] = {
          "ALTER TABLE admin_sessions ADD COLUMN review_utc TEXT",
          "UPDATE admin_sessions SET review_utc=ended_utc WHERE ended_utc IS NOT NULL",
          "ALTER TABLE store_apps ADD COLUMN licences BIGINT"],
+    20: ["ALTER TABLE devices ADD COLUMN prefs_json TEXT",
+         "ALTER TABLE store_apps ADD COLUMN icon_from TEXT"],
 }
 
 # the tables in the order a copy fills them (each after the tables it refers to)

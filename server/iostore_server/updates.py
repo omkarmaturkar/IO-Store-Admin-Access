@@ -52,7 +52,7 @@ ROWS_MAX = 300
 VERSION_MAX = 60
 # problems that pass by themselves: a failed test update for one of these does not stop the version for the others
 PASSING = {"network", "app_open", "busy", "disk", "memory", "restart_first", "cancelled", "timeout", "person_away",
-           "download_failed", "start_failed", "person_no_winget"}
+           "download_failed", "start_failed", "person_no_winget", "auto_off", "metered"}
 SID_RE = re.compile(r"^s-1-[0-9-]{3,180}$", re.IGNORECASE)
 UTC_RE = re.compile(r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$")
 

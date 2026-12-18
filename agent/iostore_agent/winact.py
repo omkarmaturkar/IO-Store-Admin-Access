@@ -861,6 +861,47 @@ def remove_package(family: str, full: str, timeout: int = 900) -> dict:
             "message": "Uninstalled for everyone" if ok else f"Windows did not remove the app package (code {code})."}
 
 
+SID_ARG_RE = re.compile(r"^S-1-[0-9-]{5,120}$", re.IGNORECASE)
+
+
+def remove_family(family: str, sid: str = "", timeout: int = 900) -> dict:
+    """IT uninstalls a Microsoft Store-type app (app package) from the laptop's page in the panel, as SYSTEM.
+
+    Without sid: for everyone (as Settings > Apps for each person), and no longer added for new people. With sid:
+    for that one person only (Remove-AppxPackage -User), also when they are not signed in. Exit code 0: removed or
+    not there; 3: Windows still lists it afterwards."""
+    if not FAMILY_RE.match(family or "") or (sid and not SID_ARG_RE.match(sid)):
+        return {"ok": False, "exit_code": None, "message": "This is not an app package.", "output": ""}
+    name, pub = family.rsplit("_", 1)
+    if sid:
+        script = ("$ErrorActionPreference='Stop';[Console]::OutputEncoding=[Text.Encoding]::UTF8;"
+                  f"$f='{family}';$u='{sid.upper()}';"
+                  "$p=@(Get-AppxPackage -User $u | Where-Object { $_.PackageFamilyName -eq $f });"
+                  "if($p.Count -eq 0){exit 0};"
+                  "foreach($x in $p){ Remove-AppxPackage -Package $x.PackageFullName -User $u };"
+                  "if(@(Get-AppxPackage -User $u | Where-Object { $_.PackageFamilyName -eq $f }).Count -gt 0){exit 3}")
+    else:
+        script = ("$ErrorActionPreference='Stop';[Console]::OutputEncoding=[Text.Encoding]::UTF8;"
+                  f"$f='{family}';$n='{name}';$pub='{pub}';"
+                  "Get-AppxProvisionedPackage -Online | Where-Object { $_.DisplayName -eq $n -and "
+                  "$_.PackageName -like ('*_' + $pub) } | Remove-AppxProvisionedPackage -Online | Out-Null;"
+                  "$p=@(Get-AppxPackage -AllUsers | Where-Object { $_.PackageFamilyName -eq $f });"
+                  "if($p.Count -eq 0){exit 0};"
+                  "foreach($x in $p){ Remove-AppxPackage -Package $x.PackageFullName -AllUsers };"
+                  "if(@(Get-AppxPackage -AllUsers | Where-Object { $_.PackageFamilyName -eq $f -and "
+                  "@($_.PackageUserInformation | Where-Object { $_.InstallState -eq 'Installed' }).Count -gt 0 }).Count "
+                  "-gt 0){exit 3}")
+    code, out = _run(["powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command",
+                      script], timeout)
+    if code == 0:
+        return {"ok": True, "exit_code": 0, "how": "package", "output": out,
+                "message": "Uninstalled for this person" if sid else "Uninstalled for everyone"}
+    text = " ".join(str(out or "").split())[-240:]
+    return {"ok": False, "exit_code": code, "how": "package", "output": out,
+            "message": ("Windows still lists the app package after removing it. A restart may finish it" if code == 3
+                        else f"Windows did not remove the app package (code {code}): {text or 'no reason given'}")}
+
+
 # --------------------------------------------------------------------------- Administrators group
 def _admins_group() -> str:
     return win32security.LookupAccountSid(None, win32security.ConvertStringSidToSid(ADMINS_SID))[0]

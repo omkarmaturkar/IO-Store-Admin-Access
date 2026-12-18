@@ -28,7 +28,7 @@ import json
 import re
 from datetime import timedelta
 
-from . import audit, iconbank
+from . import audit, iconbank, laptopprefs
 from .db import Database, now_utc, parse_utc
 from .updates import PASSING, everyone_utc, newest, vkey
 
@@ -200,7 +200,7 @@ def _payload(row, scope_sid: str, actor_kind: str, asked_by: str = "") -> dict:
     return {"winget_id": row["winget_id"], "name": row["name"] or row["winget_id"],
             "scope": "user" if scope_sid else "machine", "user_sid": scope_sid,
             "from": row["installed_version"], "to": row["available_version"], "auto": actor_kind == "auto",
-            "asked_by": asked_by[:200]}
+            "asked_by": asked_by[:200], "by": actor_kind}       # by: person, it or auto (rc.30: the laptop's Settings)
 
 
 def _open(c, device_id: int) -> dict:
@@ -230,7 +230,9 @@ def ask_from_person(db: Database, device: dict, data: dict) -> dict:
         pid, sid, _acct = approvals._person_for(c, data, device)
         name = (c.execute("SELECT display_name FROM people WHERE id=?", (pid,)).fetchone() or ["the person"])[0]
         rules = from_conn(c)
-        if rules["rule"] == "it":
+        # the person turned automatic updates off on this laptop: they decide (IT can't update apps there either)
+        mine = laptopprefs.held(laptopprefs.for_device(c, device["id"])) == "auto_off"
+        if rules["rule"] == "it" and not mine:
             raise OtherUpdatesError("IT updates these apps itself. Ask IT if you need a newer version now.", 403)
         held = _held(rules)
         tester = bool((c.execute("SELECT store_tester FROM devices WHERE id=?", (device["id"],)).fetchone() or [0])[0])
@@ -279,6 +281,9 @@ def update_by_it(db: Database, device_id, winget_ids, actor: str) -> dict:
         dev = c.execute("SELECT * FROM devices WHERE id=? AND status='active'", (did or 0,)).fetchone()
         if dev is None:
             raise OtherUpdatesError("This laptop does not exist or was removed.", 404)
+        if laptopprefs.held(laptopprefs.read(dev["prefs_json"])) == "auto_off":
+            raise OtherUpdatesError("The person turned automatic updates off on this laptop (IO Store app, Settings), "
+                                    "so IT can't update apps there. They update them on the Updates page.", 409)
         held = _held(from_conn(c))
         rows = c.execute("SELECT * FROM other_updates WHERE device_id=? ORDER BY lower(name)", (dev["id"],)).fetchall()
         if winget_ids != "all":
@@ -319,12 +324,15 @@ def update_everywhere(db: Database, winget_id, actor: str) -> dict:
     with db.tx() as c:
         if wid.lower() in _held(from_conn(c)):
             raise OtherUpdatesError("This app is held: allow its updates first.", 409)
-        rows = c.execute("SELECT u.* FROM other_updates u JOIN devices d ON d.id=u.device_id WHERE u.wkey=? AND "
-                         "d.status='active'", (wid.lower(),)).fetchall()
+        rows = c.execute("SELECT u.*, d.prefs_json AS dev_prefs FROM other_updates u JOIN devices d ON d.id=u.device_id "
+                         "WHERE u.wkey=? AND d.status='active'", (wid.lower(),)).fetchall()
         if not rows:
             raise OtherUpdatesError("No laptop has a newer version of this app (any more).", 404)
-        made, devices = 0, set()
+        made, devices, skipped = 0, set(), set()
         for r in rows:
+            if laptopprefs.held(laptopprefs.read(r["dev_prefs"])) == "auto_off":
+                skipped.add(r["device_id"])        # the person turned automatic updates off there
+                continue
             if (r["wkey"], r["user_sid"]) in _open(c, r["device_id"]):
                 continue
             _new(c, r["device_id"], r, actor, "it", actor)
@@ -332,11 +340,13 @@ def update_everywhere(db: Database, winget_id, actor: str) -> dict:
             devices.add(r["device_id"])
     name = rows[0]["name"] or wid
     audit.record(db, "STORE_OTHER_UPDATE_ASKED", f"{actor} asked to update {name} on every laptop that has an older "
-                 f"version ({made} update{'s' if made != 1 else ''})", actor=actor,
-                 details={"winget_id": wid, "jobs": made})
+                 f"version ({made} update{'s' if made != 1 else ''}"
+                 + (f"; {len(skipped)} laptop{'s' if len(skipped) != 1 else ''} with automatic updates turned off by "
+                    "their person left out" if skipped else "") + ")", actor=actor,
+                 details={"winget_id": wid, "jobs": made, "auto_off": len(skipped)})
     for d in devices:
         live.LIVE.device(d)
-    return {"ok": True, "jobs": made, "laptops": len(devices)}
+    return {"ok": True, "jobs": made, "laptops": len(devices), "auto_off": len(skipped)}
 
 
 def release(db: Database, winget_id, version, actor: str) -> dict:

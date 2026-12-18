@@ -15,7 +15,7 @@ export interface StoreApp {
   setup_commands?: string | null; cleanup_commands?: string | null; uninstall_commands?: string | null; detect_names?: string | null;
   detect_auto?: boolean; update_rule?: string; needs_approval?: boolean; user_can_uninstall?: boolean; file_name?: string | null;
   licences?: number | null; licences_used?: number;
-  file_size?: number | null; file_sha256?: string | null; scope?: string; icon_sha256?: string | null; active?: boolean; stage?: string;
+  file_size?: number | null; file_sha256?: string | null; scope?: string; icon_sha256?: string | null; icon_from?: string; active?: boolean; stage?: string;
 }
 export interface StoreData {
   categories: string[]; max_upload_mb: number; update_wait_days: number;
@@ -66,7 +66,7 @@ export function StoreForm({ app, suggestName, data, onClose, onSaved, request }:
     wid: a.winget_id || "", args: a.install_args || "", fileArgs: a.install_args || "",
     setup: a.setup_commands || "", cleanup: a.cleanup_commands || "", unin: a.uninstall_commands || "", detect: a.detect_names || "",
     rule: a.update_rule || "auto", needs: a.id ? !!a.needs_approval : true, canUn: a.id ? a.user_can_uninstall !== false : true,
-    scope: a.scope === "user" ? "user" : "machine", iconSha: a.icon_sha256 || "", retest: "yes",
+    scope: a.scope === "user" ? "user" : "machine", iconSha: a.icon_sha256 || "", iconFrom: a.icon_from || "", retest: "yes",
     lic: a.licences === null || a.licences === undefined ? "" : String(a.licences),
   });
   const cur = useRef(v);
@@ -156,7 +156,8 @@ export function StoreForm({ app, suggestName, data, onClose, onSaved, request }:
     const raw = atob(logo.b64), bytes = new Uint8Array(raw.length);
     for (let i = 0; i < raw.length; i++) bytes[i] = raw.charCodeAt(i);
     return uploadIcon(new Blob([bytes], { type: logo.mime })).then((s) => {
-      if (alive.current) set({ iconSha: s });
+      const web = /website|https?:/i.test(logo.from || "");
+      if (alive.current) set({ iconSha: s, iconFrom: web ? "website" : "laptop" });
       filled.push("logo (from " + (logo.from || "winget") + ")");
       return filled;
     }).catch(() => filled);
@@ -306,7 +307,7 @@ export function StoreForm({ app, suggestName, data, onClose, onSaved, request }:
       name: s.name.trim(), publisher: s.publisher.trim(), category: s.category, description: s.description.trim(),
       version: s.version.trim(), source: w ? "winget" : "file", needs_approval: s.needs,
       winget_id: w ? s.wid.trim() : "", file_sha256: w ? "" : sha, install_args: (w ? s.args : s.fileArgs).trim(),
-      icon_sha256: s.iconSha, setup_commands: s.setup, cleanup_commands: s.cleanup,
+      icon_sha256: s.iconSha, icon_from: s.iconSha ? (s.iconFrom || "it") : "", setup_commands: s.setup, cleanup_commands: s.cleanup,
       uninstall_commands: s.unin, user_can_uninstall: s.canUn, detect_names: s.detect,
       whats_new: s.news, scope: w && s.scope === "user" ? "user" : "machine", update_rule: s.rule || "auto",
       licences: s.lic.trim() === "" ? null : +s.lic.trim(),
@@ -463,11 +464,16 @@ export function StoreForm({ app, suggestName, data, onClose, onSaved, request }:
             const f = el && el.files ? el.files[0] : null;
             if (!el || !f) return;
             if (f.size > 20 * 1048576) { toast("The picture is larger than 20 MB", true); el.value = ""; return; }
-            uploadIcon(f, "The icon was not taken").then((s) => { el.value = ""; if (alive.current) set({ iconSha: s }); })
+            uploadIcon(f, "The icon was not taken").then((s) => { el.value = ""; if (alive.current) set({ iconSha: s, iconFrom: "it" }); })
               .catch((e: unknown) => { el.value = ""; toast(e instanceof Error && e.message ? e.message : "The icon was not uploaded", true); });
           }} />
-          <button type="button" className="btn quiet" hidden={!v.iconSha} onClick={() => set({ iconSha: "" })}>Remove icon</button>
-        </div></div>
+          <button type="button" className="btn quiet" hidden={!v.iconSha} onClick={() => set({ iconSha: "", iconFrom: "" })}>Remove icon</button>
+        </div>
+        {v.iconSha && v.iconFrom === "website" ? <span className="small">From the app&apos;s website. A big company&apos;s website
+          often gives its company logo (Microsoft&apos;s four squares): after the first install on a laptop, the app&apos;s own icon
+          from Windows replaces it by itself. Choose a file to use your own (it is never replaced).</span> : null}
+        {v.iconSha && v.iconFrom === "laptop" ? <span className="small">The app&apos;s own icon, as Windows shows it.</span> : null}
+      </div>
       <label className="check"><input type="checkbox" checked={v.needs} onChange={(e) => set({ needs: (e.currentTarget as HTMLInputElement).checked })} />
         {" Needs IT approval for each request (leave off for apps anyone may install)"}</label>
       <div className="formgrid three">

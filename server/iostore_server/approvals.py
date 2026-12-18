@@ -1373,8 +1373,11 @@ def store_on_device(db: Database, device_id: int) -> dict:
     for r in rows:                         # a newer version the laptop's update check found
         f = upd["apps"].get(r["app_id"])
         r["update"] = {"installed": f["installed"], "available": f["available"]} if f else None
+    from . import laptopprefs
+    with db.conn() as c:
+        auto = laptopprefs.view(laptopprefs.for_device(c, device_id))
     return {"reported": d["store_installed_json"] is not None, "reported_utc": d["store_installed_utc"], "rows": rows,
-            "updates_checked_utc": upd["checked_utc"], "updates_note": upd["note"]}
+            "updates_checked_utc": upd["checked_utc"], "updates_note": upd["note"], "auto": auto}
 
 
 # --------------------------------------------------------------------------- housekeeping

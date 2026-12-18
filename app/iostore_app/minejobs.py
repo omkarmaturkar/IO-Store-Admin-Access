@@ -15,9 +15,19 @@ import threading
 import time
 
 
+def notice_for(name: str, result: dict) -> dict:
+    """The Windows notification when an uninstall from the person's own profile has ended: the same words as when
+    the agent uninstalls an app (notices.py), so every uninstall ends the same way."""
+    name = str(name or "").strip()[:120] or "The app"
+    if result.get("ok"):
+        return {"title": f"{name} is uninstalled", "text": "It is removed from this laptop.", "page": "installed"}
+    why = str(result.get("error") or "").strip()[:200] or "IT can see what went wrong."
+    return {"title": f"{name} could not be uninstalled", "text": why, "page": "installed"}
+
+
 class MineJobs:
-    """run(key, log) -> {"ok", "message"|"error", "code"} does one uninstall (mine.uninstall); after() is called
-    when one has ended (the agent reads the installed apps again)."""
+    """run(key, log) -> {"ok", "message"|"error", "code"} does one uninstall (mine.uninstall); after(key, name,
+    answer) is called when one has ended (the agent reads the installed apps again; a Windows notification)."""
 
     def __init__(self, run, log, after=None, clock=time.monotonic):
         self._run, self._log, self._after, self._clock = run, log, after, clock
@@ -49,13 +59,15 @@ class MineJobs:
                        "done" if r.get("ok") else f"not done ({r.get('code')}: {r.get('error')})")
         with self._lock:
             j = self._jobs.get(key)
+            name = j["name"] if j is not None else ""
             if j is not None:
                 j["result"], j["ended"] = r, self._clock()
         if self._after is not None:
             try:
-                self._after()
-            except Exception:  # noqa: BLE001 - only a hint to the agent
-                pass
+                self._after(key, name, r)
+            except Exception:  # noqa: BLE001 - a hint to the agent and a notification only
+                self._log.warning("After the uninstall of %s: %s", key, "the agent or the notification failed",
+                                  exc_info=True)
 
     def state(self) -> dict:
         """{"busy": [keys still running], "done": {key: answer}}. Each answer is given once, then forgotten."""
