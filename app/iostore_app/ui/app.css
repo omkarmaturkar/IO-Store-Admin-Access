@@ -303,6 +303,10 @@ label.check input{margin-top:2px;accent-color:var(--acc);width:17px;height:17px;
 .row+.row{box-shadow:0 -1px 0 var(--line)}
 /* the app page: Details and your requests stay in view beside the description while it scrolls */
 .cols>.appside{position:sticky;top:0}
+/* two columns: the shorter one stays in view while the longer one scrolls, so no side is left empty */
+.cols>*{position:sticky;top:0}
+.card.rows.capped{max-height:min(560px,60vh);overflow-y:auto}
+.listmore{margin-top:10px}
 .reqcard .rows.mini{padding:0;margin:6px -10px -8px;background:none;box-shadow:none}
 .reqcard .rows.mini.all{max-height:min(420px,50vh);overflow-y:auto}
 .reqcard .reqmore{margin:12px 0 -4px -13px}
@@ -351,7 +355,7 @@ label.check input{margin-top:2px;accent-color:var(--acc);width:17px;height:17px;
 .headright{display:flex;align-items:center;gap:12px}
 .sortsel{height:34px;width:auto;padding:0 12px;border-radius:17px;font-size:13px;cursor:pointer}
 .rowsec{margin-bottom:4px}
-.grid.mini{grid-template-columns:repeat(auto-fill,minmax(240px,1fr));gap:12px}
+.grid.mini{grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:12px}
 .app.mini{flex-direction:row;align-items:center;gap:12px;min-height:0;padding:12px 14px}
 .app.mini .mtext{flex:1;min-width:0}
 .app.mini .nm{font-size:14px;line-height:1.3;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
@@ -362,7 +366,7 @@ label.check input{margin-top:2px;accent-color:var(--acc);width:17px;height:17px;
 
 /* Now: what is happening, at the top of the Store */
 .now-h{margin-top:4px}
-.nowstrip{display:grid;grid-template-columns:repeat(auto-fill,minmax(260px,1fr));gap:12px;margin-bottom:22px}
+.nowstrip{display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:12px;margin-bottom:22px}
 .nowc{position:relative;display:flex;align-items:center;gap:12px;min-width:0;padding:12px 14px;border-radius:18px;border:1px solid var(--gline);
  background:linear-gradient(180deg,var(--shine),transparent 50%),linear-gradient(145deg,var(--g1),var(--g2));box-shadow:inset 0 1px 0 var(--ghi),var(--gshadow);
  -webkit-backdrop-filter:blur(var(--blur)) saturate(170%);backdrop-filter:blur(var(--blur)) saturate(170%)}

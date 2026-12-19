@@ -21,6 +21,8 @@ Checked:
  - The panel's laptop page is in tabs (Overview, IO Store apps, Installed apps, Updates, Admin rights, Activity), so
    nothing is a long scroll away; installed apps by kind (for everyone, Microsoft Store, own profile), 20 at a time.
  - An app's page in the IO Store app: your 3 newest requests under both columns, the rest behind Show all.
+ - rc.32: the panel's messages show inside an open dialog; Give admin time says when the person is you; no empty side
+   next to a long list (Suggest an app, Approvals, every two-column page); the store's rows of apps fill the width.
 """
 
 from __future__ import annotations
@@ -317,6 +319,25 @@ def fake(args) -> int:
               "Previous and Next; the activity shows 20 at a time", not dsrc.exists() or (
                   "const APPS_PAGE = 20;" in dtsx and '{ key: "store", label: "Microsoft Store" }' in dtsx
                   and "<Pager d={{ rows: pageRows" in dtsx and '"&limit=20" +' in dtsx))
+        ui_t = utxt
+        api_t = (Path(__file__).resolve().parent.parent / "panel-src" / "lib" / "api.ts")
+        apit = api_t.read_text(encoding="utf-8") if api_t.exists() else ""
+        give_t = (Path(__file__).resolve().parent.parent / "panel-src" / "lib" / "admintime.tsx")
+        givet = give_t.read_text(encoding="utf-8") if give_t.exists() else ""
+        check("A message from the panel (a refusal, a missing field) is shown inside the open dialog, not hidden under "
+              "it (rc.32: Give admin time seemed to do nothing)", not api_t.exists() or (
+                  "export function modalOpen(on: boolean)" in apit and "<ModalMessage />" in ui_t
+                  and 'className={"toast inmodal show"' in ui_t and "t.show && !inModal()" in atxt))
+        pcss = (Path(__file__).resolve().parent.parent / "iostore_server" / "web" / "assets" / "app.css").read_text(encoding="utf-8")
+        check("Approvals: the shorter side (the list, or the picked request) stays in view, so no side is left empty",
+              ".split>*{position:sticky;top:16px}" in pcss and ".toast.inmodal{" in pcss)
+        check("Give admin time says before the click when the person signed in is you (nobody gives admin time to "
+              "themselves, unless IT allows it for testing), and its button waits", not give_t.exists() or (
+                  "const selfBlocked = !!(t && t.self && !d.self_until);" in givet and "|| selfBlocked}" in givet))
+        app_src_py = (Path(__file__).resolve().parent.parent / "iostore_server" / "app.py").read_text(encoding="utf-8")
+        check("The server tells the dialog which person is you, and until when testing allows it",
+              'r["self"] = bool(me) and' in app_src_py and '"self_until": await run_in_threadpool(selfapproval.until, db)'
+              in app_src_py)
         check("The panel shows Uninstall on every app's row (each kind says how the laptop does it), Try again after a "
               "failure", not dsrc.exists() or ("function uninstallQuestion(r: AppRow)" in dtsx and "mayUn ? <ActButton"
                                                in dtsx and 'r.scope === "machine" ? <ActButton' not in dtsx
@@ -521,6 +542,12 @@ def fake(args) -> int:
                   "var REQS_SHOWN = 3;" in js and 'mine.slice(0, S.appReqAll ? mine.length : REQS_SHOWN)' in js
                   and '"Show all " + mine.length' in js and 'appBox.appendChild(h("div", { class: "card pad reqcard" }' in js
                   and ".apppage>.reqcard{margin-top:16px}" in css_app and ".reqcard .rows.mini.all{max-height:" in css_app)
+            check("No empty side next to a long list (rc.32): in two columns the shorter one stays in view; Suggest an app "
+                  "shows your 4 newest suggestions, the rest behind Show all; the store's rows of apps fill the width",
+                  ".cols>*{position:sticky;top:0}" in css_app and "var SUGS_SHOWN = 4;" in js
+                  and 'mine.slice(0, sugAll ? mine.length : SUGS_SHOWN)' in js
+                  and ".grid.mini{grid-template-columns:repeat(auto-fit," in css_app
+                  and ".nowstrip{display:grid;grid-template-columns:repeat(auto-fit," in css_app)
             check("What IO Store collects is not shown to staff any more", "What IO Store collects" not in js
                   and "collectCard" not in js)
             check("Settings is in the menu (where the Dark and Light switch was); the page has App updates, "

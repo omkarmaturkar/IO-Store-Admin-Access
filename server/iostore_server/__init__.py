@@ -4,5 +4,5 @@ The server keeps the database (people, laptops, activity log, store, approvals),
 serves the IT admin panel and talks to the agents on the laptops.
 """
 
-VERSION = "5.0.0-rc.31"
+VERSION = "5.0.0-rc.32"
 PRODUCT = "IO Store + Admin Access"

@@ -2,7 +2,7 @@
 // a person's page). deviceId: chosen first; personId: only their laptops.
 import { useEffect, useRef, useState } from "react";
 import { api, failed, toast } from "./api";
-import { minText } from "./format";
+import { minText, when } from "./format";
 import { usePanel } from "./panel";
 import { Field, MinutesBox, Modal, readMinutes } from "./ui";
 
@@ -12,8 +12,9 @@ interface Target {
   account?: string;
   running?: boolean;
   turning_on?: boolean;
+  self?: boolean;                 // the person is you (the same work email)
 }
-interface Targets { rows?: Target[]; max?: number; choices?: number[] }
+interface Targets { rows?: Target[]; max?: number; choices?: number[]; self_until?: string }
 
 export function useGiveAdminTime(): (opts: { deviceId?: number; personId?: number; onDone?: () => void }) => void {
   const { showModal } = usePanel();
@@ -54,6 +55,8 @@ function GiveAdminTime({ d, opts, onClose }: {
     );
   }
   const t = rows.find((x) => String(x.device.id) === pick);
+  // nobody gives admin time to themselves; said before the click (the server refuses it too, and logs the try)
+  const selfBlocked = !!(t && t.self && !d.self_until);
   const bits: string[] = [];
   if (t) {
     bits.push((t.person.name || "The person") + " gets admin rights on " + t.device.name + " for this time. It works also when " +
@@ -82,10 +85,18 @@ function GiveAdminTime({ d, opts, onClose }: {
         <textarea ref={whyRef} className="in tall" rows={3} maxLength={300} placeholder="For example: VPN client repair for ticket 4512"
           value={why} onChange={(e) => setWhy((e.currentTarget as HTMLTextAreaElement).value)} />
       </Field>
+      {t && t.self ? (
+        <p className={selfBlocked ? "dot bad" : "dot warn"} role={selfBlocked ? "alert" : undefined}>
+          {selfBlocked
+            ? "This is you. Nobody gives admin time to themselves: another IT owner gives it to you (or approves your request). " +
+              "While you test the IO Store alone, an IT owner can allow it for a few days in Settings, Admin time."
+            : "This is you. Allowed for testing until " + when(d.self_until || "") + " (Settings, Admin time); it is saved in " +
+              "the activity log as a warning."}
+        </p>) : null}
       <p className="small">{bits.join(" ")}</p>
       <div className="btnrow end">
         <button type="button" className="btn quiet" onClick={onClose}>Cancel</button>
-        <button type="button" className="btn primary" disabled={!t || !!t.running || !!t.turning_on || isBusy} onClick={() => {
+        <button type="button" className="btn primary" disabled={!t || !!t.running || !!t.turning_on || isBusy || selfBlocked} onClick={() => {
           const m = readMinutes(mins, max);
           if (!t || m === null) return;
           const note = why.trim();

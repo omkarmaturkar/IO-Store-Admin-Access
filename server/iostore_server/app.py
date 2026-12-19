@@ -718,11 +718,17 @@ def create_app(cfg, db: Database | None = None, start_workers: bool = True) -> S
                                             data.get("minutes_left")))
 
     async def api_admin_time_targets(request: Request):
-        """Laptops with someone signed in, for Give admin time."""
-        await need(request, roles=("owner",))
+        """Laptops with someone signed in, for Give admin time. Each says whether the person is you (nobody gives
+        admin time to themselves, unless an IT owner allows it for testing: self_until)."""
+        s = await need(request, roles=("owner",))
         rules = await run_in_threadpool(admintime.get, db)
-        return JSONResponse({"rows": await run_in_threadpool(approvals.give_targets, db),
-                             "choices": admintime.give_choices(rules), "max": rules["max"]})
+        rows = await run_in_threadpool(approvals.give_targets, db)
+        me = (s.get("email") or "").strip().lower()
+        for r in rows:
+            r["self"] = bool(me) and str(r["person"].get("upn") or "").strip().lower() == me
+        from . import selfapproval
+        return JSONResponse({"rows": rows, "choices": admintime.give_choices(rules), "max": rules["max"],
+                             "self_until": await run_in_threadpool(selfapproval.until, db)})
 
     async def api_admin_time_give(request: Request):
         """An IT owner gives admin time to the person signed in on a laptop, without a request."""

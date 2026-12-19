@@ -2466,7 +2466,8 @@
   }
 
   // ---- Suggest an app
-  var sugList;
+  var sugList, sugAll = false;
+  var SUGS_SHOWN = 4;            // suggestions shown before Show all (the list never runs far below the form)
   PAGES.suggest = {
     render: function (view) {
       var name = h("input", { class: "in", id: "sugName", maxlength: "100", placeholder: "For example: Figma" });
@@ -2487,6 +2488,7 @@
         });
       });
       sugList = h("div");
+      sugAll = false;
       add(view, [head("Suggest an app", "Missing an app you need for work? Tell IT. If IT agrees, it is added to the IO Store for everyone."),
         h("div", { class: "cols" },
           h("div", { class: "card pad stack" },
@@ -2500,9 +2502,13 @@
       clear(sugList);
       var mine = (S.rows || []).filter(function (r) { return r.kind === "suggestion"; });
       if (!mine.length) { sugList.appendChild(h("div", { class: "card empty" }, "None in the last 30 days.")); return; }
-      var list = h("div", { class: "card rows" });
-      mine.forEach(function (r) { list.appendChild(requestRow(r)); });
+      var list = h("div", { class: "card rows" + (sugAll ? " capped" : "") });
+      mine.slice(0, sugAll ? mine.length : SUGS_SHOWN).forEach(function (r) { list.appendChild(requestRow(r)); });
       sugList.appendChild(list);
+      if (mine.length > SUGS_SHOWN) {
+        sugList.appendChild(h("button", { type: "button", class: "btn quiet small listmore", "aria-expanded": sugAll ? "true" : "false",
+          onclick: function () { sugAll = !sugAll; PAGES.suggest.update(); } }, sugAll ? "Show fewer" : "Show all " + mine.length));
+      }
     }
   };
 

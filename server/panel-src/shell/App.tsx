@@ -1,7 +1,7 @@
 // The panel: the menu, the top bar, the page on screen, the side panel and the messages.
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { ReactNode } from "react";
-import { api, failed, quietly, setCsrf, useToast } from "../lib/api";
+import { api, failed, quietly, setCsrf, useToast, inModal } from "../lib/api";
 import { hm, two, when } from "../lib/format";
 import { Icon } from "../lib/icons";
 import type { IconName } from "../lib/icons";
@@ -105,7 +105,8 @@ function MeMenu({ me }: { me: Me }) {
 
 function Toast() {
   const t = useToast();
-  return <div className={"toast" + (t.show ? " show" : "") + (t.show && t.bad ? " bad" : "")} id="toast" role="status" aria-live="polite">{t.text}</div>;
+  const show = t.show && !inModal();          // while a dialog is open, it shows the message itself
+  return <div className={"toast" + (show ? " show" : "") + (show && t.bad ? " bad" : "")} id="toast" role="status" aria-live="polite">{show ? t.text : ""}</div>;
 }
 
 export function App() {

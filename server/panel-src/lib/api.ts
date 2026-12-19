@@ -50,6 +50,15 @@ export function toast(text: string, bad?: boolean): void {
   }, bad ? 7000 : 4000);
 }
 
+// A dialog (showModal) sits in the browser's top layer, above everything else on the page: a message shown in the
+// corner would be hidden under it. While a dialog is open its messages are shown inside it (Modal).
+let modalCount = 0;
+export function modalOpen(on: boolean): void {
+  modalCount = Math.max(0, modalCount + (on ? 1 : -1));
+  toastListeners.forEach((f) => f({ ...toastState }));
+}
+export function inModal(): boolean { return modalCount > 0; }
+
 export function failed(err: unknown): void {
   const msg = err instanceof Error ? err.message : String(err);
   if (msg !== "Signed out") toast(msg, true);

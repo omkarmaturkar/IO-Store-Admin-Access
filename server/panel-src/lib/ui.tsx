@@ -1,7 +1,7 @@
 // Small pieces used on many pages. Text from the server is always shown as text (React never reads it as HTML).
 import { cloneElement, isValidElement, useEffect, useId, useRef, useState } from "react";
 import type { KeyboardEvent, ReactElement, ReactNode } from "react";
-import { failed, toast } from "./api";
+import { failed, toast, modalOpen, useToast } from "./api";
 import { Icon } from "./icons";
 import { minText, minutesAgo, when } from "./format";
 import type { AdminState, Health, IntuneInfo, OnOffValue, Summary } from "./types";
@@ -375,14 +375,23 @@ export function Modal({ labelledBy, onClose, children, className }: {
     const dlg = ref.current;
     if (!dlg) return undefined;
     if (!dlg.open) dlg.showModal();
+    modalOpen(true);
     const onCloseEvent = () => closer.current();
     dlg.addEventListener("close", onCloseEvent);
     return () => {
       dlg.removeEventListener("close", onCloseEvent);
       if (dlg.open) dlg.close();
+      modalOpen(false);
     };
   }, []);
-  return <dialog ref={ref} className={className || "modal"} aria-labelledby={labelledBy}>{children}</dialog>;
+  return <dialog ref={ref} className={className || "modal"} aria-labelledby={labelledBy}>{children}<ModalMessage /></dialog>;
+}
+
+/** the panel's message (a refusal from the server, a missing field) shown inside the open dialog, not under it */
+function ModalMessage() {
+  const t = useToast();
+  if (!t.show) return null;
+  return <div className={"toast inmodal show" + (t.bad ? " bad" : "")} role={t.bad ? "alert" : "status"}>{t.text}</div>;
 }
 
 /** a button that asks the server: confirm first (when asked), disabled while it works, errors shown as a message */
