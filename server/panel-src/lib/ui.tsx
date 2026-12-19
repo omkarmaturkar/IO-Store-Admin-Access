@@ -1,6 +1,6 @@
 // Small pieces used on many pages. Text from the server is always shown as text (React never reads it as HTML).
 import { cloneElement, isValidElement, useEffect, useId, useRef, useState } from "react";
-import type { ReactElement, ReactNode } from "react";
+import type { KeyboardEvent, ReactElement, ReactNode } from "react";
 import { failed, toast } from "./api";
 import { Icon } from "./icons";
 import { minText, minutesAgo, when } from "./format";
@@ -37,6 +37,36 @@ export function SearchBox({ id, label, placeholder, value, onInput }: {
           window.clearTimeout(timer.current);
           timer.current = window.setTimeout(() => latest.current(v), 250);
         }} />
+    </div>
+  );
+}
+
+export interface TabItem { key: string; label: string; count?: number | string | null; warn?: boolean }
+
+/** tabs of one page (role tablist); the arrow keys, Home and End move between them */
+export function Tabs({ label, items, selected, onPick, idBase }: {
+  label: string; items: TabItem[]; selected: string; onPick(key: string): void; idBase: string;
+}) {
+  function key(e: KeyboardEvent<HTMLButtonElement>, i: number): void {
+    const n = items.length;
+    const to = e.key === "ArrowRight" ? (i + 1) % n : e.key === "ArrowLeft" ? (i - 1 + n) % n
+      : e.key === "Home" ? 0 : e.key === "End" ? n - 1 : -1;
+    if (to < 0) return;
+    e.preventDefault();
+    onPick(items[to].key);
+    const b = document.getElementById(idBase + "-tab-" + items[to].key);
+    if (b) b.focus();
+  }
+  return (
+    <div className="tabbar" role="tablist" aria-label={label}>
+      {items.map((it, i) => (
+        <button key={it.key} id={idBase + "-tab-" + it.key} type="button" role="tab" className="tab"
+          aria-selected={it.key === selected ? "true" : "false"} aria-controls={idBase + "-panel"}
+          tabIndex={it.key === selected ? 0 : -1} onClick={() => onPick(it.key)} onKeyDown={(e) => key(e, i)}>
+          {it.label}{it.count !== undefined && it.count !== null && it.count !== ""
+            ? <span className={it.warn ? "n warn" : "n"}>{it.count}</span> : null}
+        </button>
+      ))}
     </div>
   );
 }

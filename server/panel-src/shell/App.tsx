@@ -53,7 +53,7 @@ function Page({ route }: { route: Route }) {
   const name = route.parts[0] || "overview";
   const num = route.parts[1] || "";
   if (name === "person" && /^\d+$/.test(num)) return <PersonPage pid={+num} />;
-  if (name === "device" && /^\d+$/.test(num)) return <DevicePage did={+num} />;
+  if (name === "device" && /^\d+$/.test(num)) return <DevicePage did={+num} tab={route.params.tab} />;
   if (name === "users" || name === "people") return <UsersPage params={route.params} />;
   if (name === "devices") return <DevicesPage params={route.params} />;
   if (name === "mdm" && /^\d+$/.test(num)) return <MdmPage iid={+num} />;

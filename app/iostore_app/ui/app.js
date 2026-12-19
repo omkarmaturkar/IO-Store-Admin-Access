@@ -9,7 +9,7 @@
     about: null, status: null, statusErr: null, apps: null, appsOffline: false, appsErr: "",
     rows: null, rowsErr: "", adminToday: null, icons: {}, iconAsked: {}, page: "store", q: "", cat: "", key: "", unSeen: null, others: null, otherSeen: null,
     installed: null, installedErr: "", others: false, iq: "", mineBusy: {}, localIcons: {}, localAsked: {}, localRetry: {},
-    appId: null, from: "store", sort: "az", reqTab: "",
+    appId: null, appReqAll: false, from: "store", sort: "az", reqTab: "",
     library: null, libraryErr: "", health: null, healthErr: "", checking: false, pick: null, restartLater: 0, instTab: "here"
   };
   var TILE_COLORS = ["var(--tile)"];   // app.css: one blue for every letter tile
@@ -620,6 +620,7 @@
     if (!PAGES[page]) page = "store";
     if (page === "app") {
       S.appId = opts && opts.id;
+      S.appReqAll = false;          // an app's page shows its newest requests first (Show all for the rest)
       var froms = ["installed", "updates"];
       S.from = opts && froms.indexOf(opts.from) >= 0 ? opts.from : froms.indexOf(S.page) >= 0 ? S.page : "store";
     }
@@ -1127,6 +1128,7 @@
 
   // ---- One app's page (from a tile on the Store or Installed): what it is, how it installs, and your requests for it
   var appBox;
+  var REQS_SHOWN = 3;          // requests shown on an app's page before Show all
   PAGES.app = {
     render: function (view) {
       appBox = h("div", { class: "apppage" });
@@ -1139,7 +1141,7 @@
         a.update, a.installed_version, a.whats_new,
         a.testing, a.installed, a.installed_for, a.busy, a.progress, a.can_uninstall, a.mine_key, a.icon_sha256, a.installs, a.file_size,
         a.for_person, a.last && [a.last.id, a.last.ok], a.wait_close], rowsFor(S.appId).map(function (r) { return [r.id, r.status, r.job_status, r.ok, r.why, r.retry, r.fixed]; }),
-        reqRulesKey(), Object.keys(S.mineBusy)]);
+        reqRulesKey(), Object.keys(S.mineBusy), S.appReqAll]);
       if (key === S.key) return;
       S.key = key;
       clear(appBox);
@@ -1185,8 +1187,12 @@
       var lastReq = mine[0];
       var whyBox = lastReq && lastReq.status === "done" && lastReq.ok === false && lastReq.why && !lastReq.fixed && !a.busy && a.installed !== true
         ? h("div", { class: "card pad whyfail" }, h("h2", { class: "sec" }, "Why it did not install"), h("p", { class: "about" }, lastReq.why)) : null;
-      var reqs = h("div", { class: "rows mini" });
-      mine.forEach(function (r) { reqs.appendChild(requestMini(r)); });
+      // the newest REQS_SHOWN requests; the rest behind Show all (so the right side never runs far below the left)
+      var reqs = h("div", { class: "rows mini" + (S.appReqAll ? " all" : "") });
+      mine.slice(0, S.appReqAll ? mine.length : REQS_SHOWN).forEach(function (r) { reqs.appendChild(requestMini(r)); });
+      var reqMore = mine.length > REQS_SHOWN ? h("button", { type: "button", class: "btn quiet small reqmore",
+        "aria-expanded": S.appReqAll ? "true" : "false", onclick: function () { S.appReqAll = !S.appReqAll; updatePage(); } },
+        S.appReqAll ? "Show fewer" : "Show all " + mine.length) : null;
       appBox.appendChild(h("div", { class: "cols" },
         h("div", { class: "stack" }, whyBox,
           a.update || a.update_auto ? h("div", { class: "card pad newver" }, h("h2", { class: "sec" }, "Version " + newVersion(a) + " is ready"),
@@ -1197,10 +1203,13 @@
             h("p", { class: "about sel" }, a.description || "IT has not written a description for this app yet.")),
           h("div", { class: "card pad" }, h("h2", { class: "sec" }, "How it installs"),
             h("ul", { class: "list" }, how.map(function (t) { return h("li", null, t); })))),
+        // Details stays in view on the right while the page scrolls (like the Microsoft Store)
         h("div", { class: "stack appside" },
-          h("div", { class: "card pad" }, h("h2", { class: "sec" }, "Details"), facts),
-          h("div", { class: "card pad reqcard" }, h("h2", { class: "sec" }, "Your requests for it"),
-            mine.length ? reqs : h("p", { class: "about" }, "You have not asked for it on this laptop in the last 30 days.")))));
+          h("div", { class: "card pad" }, h("h2", { class: "sec" }, "Details"), facts))));
+      // your requests across the whole width under both columns: a long list never leaves one side empty
+      appBox.appendChild(h("div", { class: "card pad reqcard" }, h("h2", { class: "sec" }, "Your requests for it"),
+        mine.length ? reqs : h("p", { class: "about" }, "You have not asked for it on this laptop in the last 30 days."),
+        reqMore));
     }
   };
 

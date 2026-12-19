@@ -1,5 +1,6 @@
-// One laptop: health, Administrators group, local accounts, IO Store apps, updates of other apps, activity and
-// installed apps. And a laptop known only from Intune.
+// One laptop, in tabs so nothing is a long scroll away: Overview (health, Intune, details), IO Store apps, Installed
+// apps (by kind, searched, 20 at a time), Updates (of other apps), Admin rights (Administrators group, local accounts)
+// and Activity. And a laptop known only from Intune.
 import { useEffect, useRef, useState } from "react";
 import { api, failed, toast } from "../lib/api";
 import { useGiveAdminTime } from "../lib/admintime";
@@ -10,7 +11,7 @@ import { installedText, plural, when } from "../lib/format";
 import { Icon } from "../lib/icons";
 import { useAlive, useNav, usePageRefresh, usePanel } from "../lib/panel";
 import type { Health, IntuneInfo } from "../lib/types";
-import { ActButton, ChipGroup, Fact, HealthFacts, IntuneFacts, SearchBox, StatusDot } from "../lib/ui";
+import { ActButton, ChipGroup, Fact, HealthFacts, IntuneFacts, Pager, SearchBox, StatusDot, Tabs } from "../lib/ui";
 
 interface StoreRow {
   app_id: number; name: string; icon_sha256?: string | null; in_store?: boolean; user_can_uninstall?: boolean;
@@ -58,6 +59,13 @@ function failedText(r: AppRow): string {
   return "Uninstall failed: " + (t.indexOf(r.name + ": ") === 0 ? t.slice(r.name.length + 2) : t);
 }
 
+const TAB_KEYS = ["overview", "store", "apps", "updates", "admins", "activity"];
+const APPS_PAGE = 20;          // installed apps shown at a time
+const APP_KINDS = [
+  { key: "all", label: "All" }, { key: "machine", label: "For everyone" },
+  { key: "store", label: "Microsoft Store" }, { key: "user", label: "Own profile" },
+];
+
 const CATEGORIES = [
   { key: "all", label: "All" }, { key: "apps", label: "Apps" }, { key: "admin", label: "Admin time" },
   { key: "changes", label: "Changes" }, { key: "programs", label: "Programs opened" }, { key: "alerts", label: "Alerts" },
@@ -83,8 +91,15 @@ function StoreState({ r }: { r: StoreRow }) {
   );
 }
 
-export function DevicePage({ did }: { did: number }) {
+export function DevicePage({ did, tab: askedTab }: { did: number; tab?: string }) {
   useNav("devices");
+  const first = TAB_KEYS.indexOf(askedTab || "") >= 0 ? (askedTab as string) : "overview";
+  const [tab, setTab] = useState(first);
+  const tabNow = useRef(tab);
+  tabNow.current = tab;
+  useEffect(() => { setTab(first); }, [first]);
+  const [kind, setKind] = useState("all");
+  const [appsAt, setAppsAt] = useState(0);
   const { me, refreshSummary, rerender } = usePanel();
   const alive = useAlive();
   const give = useGiveAdminTime();
@@ -114,7 +129,13 @@ export function DevicePage({ did }: { did: number }) {
       .catch((e) => { if (alive.current) setError(e instanceof Error ? e.message : String(e)); });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [did]);
-  usePageRefresh(() => Promise.all([load(true), refreshSummary(true), log.current ? log.current.update() : null]));
+  usePageRefresh(() => Promise.all([load(true), refreshSummary(true),
+    tabNow.current === "activity" && log.current ? log.current.update() : null]));
+  function pickTab(key: string): void {
+    setTab(key);
+    if (key !== "activity") log.current = null;      // its list is not on the page any more
+    history.replaceState(null, "", "#/device/" + did + (key === "overview" ? "" : "?tab=" + key));
+  }
 
   if (error) return <div className="sect" style={{ gap: "28px" }}><div className="card empty">{error}{" "}<a href="#/devices">Back to Devices</a></div></div>;
   if (!d) return <div className="sect" style={{ gap: "28px" }} />;
@@ -127,8 +148,24 @@ export function DevicePage({ did }: { did: number }) {
   const free = others.filter((r) => !r.busy && !r.held);
   const si = d.signed_in;
   const mayUn = me.role === "owner" || me.role === "approver";
+  const updatesN = others.length + st.rows.filter((r) => r.update).length;
+  const flagged = d.admins.filter((m) => m.flag || m.kind === "user" || m.kind === "added").length + d.accounts.filter((a) => a.new).length;
+  const tabs = [
+    { key: "overview", label: "Overview" },
+    { key: "store", label: "IO Store apps", count: st.rows.length || null },
+    { key: "apps", label: "Installed apps", count: d.apps_count || null },
+    { key: "updates", label: "Updates", count: updatesN || null },
+    { key: "admins", label: "Admin rights", count: flagged ? flagged + " to check" : d.admins.length || null, warn: flagged > 0 },
+    { key: "activity", label: "Activity" },
+  ];
+  const kindOf = (r: AppRow) => (r.scope === "store" || r.scope === "user" ? r.scope : "machine");
+  const allRows = apps ? apps.rows : [];
+  const kindRows = allRows.filter((r) => kind === "all" || kindOf(r) === kind);
+  const pageRows = kindRows.slice(appsAt, appsAt + APPS_PAGE);
+  const kindChips = APP_KINDS.map((k) => ({ key: k.key, label: k.label,
+    count: k.key === "all" ? allRows.length : allRows.filter((r) => kindOf(r) === k.key).length }));
   return (
-    <div className="sect" style={{ gap: "28px" }}>
+    <div className="sect" style={{ gap: "20px" }}>
       <div className="sect" style={{ gap: "12px" }}>
         <div className="crumb"><a href="#/devices">Devices</a>{" / " + d.name}</div>
         <div className="head">
@@ -155,194 +192,212 @@ export function DevicePage({ did }: { did: number }) {
             <a href="#/approvals">Change the time or end it</a></div>
         ) : null}
       </div>
-      <section className="sect">
-        <h2>Health</h2>
-        <div className="card lap">
-          <div className="top">{d.status === "active" ? <StatusDot online={d.online} offlineText={d.offline_text} /> : <span className="dot off">Removed</span>}
-            {d.last_seen_utc ? <span className="small">{"Last report " + when(d.last_seen_utc)}</span> : null}</div>
-          <HealthFacts dv={d} />
-        </div>
-        {d.intune ? <><h2>Intune</h2><div className="card lap"><IntuneFacts i={d.intune} /></div></> : null}
-      </section>
-      <div className="setgrid">
-        <section className="card box"><h2>Administrators group</h2>
-          <p className="sub">Everyone with admin rights on this laptop. Red: the person using it, or someone added after the agent started.</p>
-          {!d.admins.length ? <div className="muted">Not reported yet</div> : (
-            <div className="tablebox" style={{ boxShadow: "none" }}><table className="t">
-              <thead><tr><th scope="col" className="member">Member</th><th scope="col">What it is</th></tr></thead>
-              <tbody>{d.admins.map((m, i) => {
-                const bad = m.flag || m.kind === "user" || m.kind === "added";
-                const raw = m.name === m.sid;
-                return <tr key={i}><th scope="row" className={raw ? "member sid" : "member"} title={raw ? m.sid : m.name}>{m.name}</th>
-                  <td>{bad ? <span className="dot bad">{m.text}</span> : <span className="muted">{m.text}</span>}</td></tr>;
-              })}</tbody>
-            </table></div>
-          )}
-        </section>
-        <section className="card box"><h2>Local accounts</h2>
-          <p className="sub">Accounts that exist only on this laptop. A new one is a red alert.</p>
-          {!d.accounts.length ? <div className="muted">Not reported yet</div> : (
-            <div className="tablebox" style={{ boxShadow: "none" }}><table className="t">
-              <thead><tr><th scope="col">Account</th><th scope="col">State</th><th scope="col"><span className="sr">New</span></th></tr></thead>
-              <tbody>{d.accounts.map((a, i) => (
-                <tr key={i}><th scope="row">{a.name}</th>
-                  <td>{a.enabled ? <span className="dot">Turned on</span> : <span className="dot off">Turned off</span>}</td>
-                  <td>{a.new ? <span className="dot bad">New</span> : ""}</td></tr>
-              ))}</tbody>
-            </table></div>
-          )}
-        </section>
-        <section className="card box wide"><h2>Details</h2>
-          <div className="facts">
-            <Fact k="Windows build">{d.os_version || d.windows || "-"}</Fact>
-            <Fact k="Signed-in account">{si ? si.account || "-" : "Nobody"}</Fact>
-            <Fact k="Work email">{si && si.upn ? si.upn : "-"}</Fact>
-            <Fact k="Registered">{d.registered_utc ? when(d.registered_utc) : "-"}</Fact>
-            <Fact k="Last report">{d.last_seen_utc ? when(d.last_seen_utc) : "Never"}</Fact>
-            <Fact k="Last address"><span className="mono">{d.last_ip || "-"}</span></Fact>
-            <Fact k="Installed apps">{String(d.apps_count)}</Fact>
+      <Tabs label="Laptop" idBase="dev" items={tabs} selected={tab} onPick={pickTab} />
+      <div className="sect" role="tabpanel" id="dev-panel" aria-labelledby={"dev-tab-" + tab} style={{ gap: "28px" }}>
+      {tab === "overview" ? <>
+        <section className="sect">
+          <h2>Health</h2>
+          <div className="card lap">
+            <div className="top">{d.status === "active" ? <StatusDot online={d.online} offlineText={d.offline_text} /> : <span className="dot off">Removed</span>}
+              {d.last_seen_utc ? <span className="small">{"Last report " + when(d.last_seen_utc)}</span> : null}</div>
+            <HealthFacts dv={d} />
           </div>
+          {d.intune ? <><h2>Intune</h2><div className="card lap"><IntuneFacts i={d.intune} /></div></> : null}
         </section>
-      </div>
-      <section className="sect">
-        <div className="sh"><h2>IO Store apps</h2><span className="small">Installed and uninstalled as SYSTEM, so nobody needs admin rights for it</span></div>
-        {/* a test laptop (IT's own) also sees the IO Store apps IT is testing, before they are published */}
-        <div>{d.status === "active" ? (
-          <div className="card setrow">
-            <span style={{ flex: "1", minWidth: "0" }}><b style={{ fontWeight: 500 }}>Test laptop</b>
-              <span className="small" style={{ display: "block" }}>{me.role === "owner"
-                ? "Its IO Store also shows the apps IT is testing, before they are published. Turn it on for IT's own laptops only."
-                : "Only an IT owner can change this."}</span></span>
-            <span style={{ display: "inline-flex", alignItems: "center", gap: "8px" }}>
-              <button type="button" className="switch" role="switch" aria-checked={d.store_tester ? "true" : "false"}
-                aria-label="Test laptop for new IO Store apps" disabled={me.role !== "owner" || testerBusy} onClick={() => {
-                  const want = !d.store_tester;
-                  setTesterBusy(true);
-                  api("POST", "/api/admin/devices/" + d.id + "/tester", { on: want }).then(() => {
-                    toast(want ? d.name + " is a test laptop: its IO Store also shows the apps being tested" : d.name + " is no longer a test laptop");
-                    reload();
-                  }).catch(failed).then(() => setTesterBusy(false));
-                }} />
-              <span>{d.store_tester ? "On" : "Off"}</span></span>
-          </div>
-        ) : null}</div>
-        <div className="tablebox">{!st.rows.length ? (
-          <div className="empty">{st.reported ? "No IO Store apps on this laptop" : "Not reported yet. The agent reports it from version 5.0.0-dev.15 on."}</div>
-        ) : <>
-          <table className="t">
-            <thead><tr><th scope="col">App</th><th scope="col">State</th><th scope="col">Who may uninstall</th>
-              <th scope="col"><span className="sr">Actions</span></th></tr></thead>
-            <tbody>{st.rows.map((r) => (
-              <tr key={r.app_id}>
-                <th scope="row"><div className="appcell"><AppIcon a={{ name: r.name, icon_sha256: r.icon_sha256 }} size={28} />
-                  <span>{r.name}{r.in_store ? null : <span className="muted"> (taken out of the IO Store)</span>}</span></div></th>
-                <td><StoreState r={r} /></td>
-                <td>{r.user_can_uninstall ? <span className="muted">The person may uninstall it</span> : <span className="muted">Only IT may uninstall it</span>}</td>
-                <td className="act">{mayAct && r.present && !r.busy ? <ActButton label="Uninstall"
-                  confirm={"Uninstall " + r.name + " from " + d.name + "? It runs as SYSTEM on the laptop, without asking " +
-                    "the person. Anything they made with it outside the app's folder is kept."}
-                  run={() => api("POST", "/api/admin/devices/" + d.id + "/uninstall", { app_id: r.app_id }).then(() => {
-                    toast("Asked. The laptop uninstalls " + r.name + " now when it is online."); reload();
-                  })} /> : null}</td>
-              </tr>
-            ))}</tbody>
-          </table>
-          <p className="small" style={{ margin: "0", padding: "10px 16px 12px" }}>{st.updates_checked_utc
-            ? "Checked for newer versions " + when(st.updates_checked_utc) + (st.updates_note ? ". The check did not work: " + st.updates_note : "")
-            : "Not checked for newer versions yet (the agent checks once a day)"}</p>
-          {st.auto && (st.auto.held || !st.auto.hold_metered) ? <p className="small" style={{ margin: "0", padding: "0 16px 12px" }}>
-            {st.auto.held === "auto_off"
-              ? "Automatic updates are off on this laptop" + (st.auto.by ? ", turned off by " + st.auto.by : "") +
-                (st.auto.utc ? " " + when(st.auto.utc) : "") + " (IO Store app, Settings). IT can't update apps here; the person updates them."
-              : st.auto.held === "metered"
-                ? "On a metered connection now: automatic updates wait until it is not."
-                : "Automatic updates also run on metered connections here (the person's choice)."}
-          </p> : null}
-        </>}</div>
-      </section>
-      {/* updates of the apps that are not in the IO Store (everything else winget knows on this laptop) */}
-      <section className="sect">
-        <div className="sh"><h2>Updates of other apps</h2>
-          <span>{mayAct && free.length > 1 ? <ActButton className="btn" label={<><Icon name="refresh" size={16} />{"Update all " + free.length}</>}
-            confirm={"Update " + free.length + " apps on " + d.name + " to their newest version? It runs in the background " +
-              "(as SYSTEM for apps installed for everyone; apps in a person's own profile are updated by their IO Store app while they are signed in)."}
-            run={() => api<{ jobs: number }>("POST", "/api/admin/devices/" + d.id + "/other-updates", { all: true }).then((r) => {
-              toast(plural(r.jobs, "update") + " asked. The laptop does them when it is online."); reload();
-            })} /> : null}</span></div>
-        <div className="tablebox">{!others.length ? (
-          <div className="empty">{st.updates_checked_utc ? "Every other app winget knows here is up to date"
-            : "Not checked yet (the agent checks once a day, from version 5.0.0-rc.15 on)"}</div>
-        ) : <>
-          <table className="t">
-            <thead><tr><th scope="col">App</th><th scope="col">Version</th><th scope="col">Installed for</th>
-              <th scope="col">State</th><th scope="col"><span className="sr">Actions</span></th></tr></thead>
-            <tbody>{others.map((r) => (
-              <tr key={r.winget_id + "|" + (r.sid || "")}>
-                <th scope="row"><div className="appcell"><AppIconOrSet name={r.name} sha={r.icon_sha256} size={28} after={reload} />
-                  <span>{plainName(r.name, [r.installed])}<span className="small mono" style={{ display: "block" }}>{r.winget_id}</span></span></div></th>
-                <td className="nw">{(r.installed || "?") + " \u2192 "}<b style={{ fontWeight: 500 }}>{r.available}</b></td>
-                <td>{r.sid ? <span className="muted">Only in the person&apos;s own profile</span> : <span className="muted">Everyone on the laptop</span>}</td>
-                <td>{r.busy ? <span className="dot warn">{r.busy === "sent" ? "Updating..." : r.busy === "waiting" ?
-                    "Waits until the app is closed" : "Waiting for the laptop"}</span>
-                  : r.held ? <span className="muted">Held by IT at its version</span>
-                  : r.last && !r.last.ok && r.last.to === r.available ? <span className="dot bad" title={r.last.result || ""}>{"Last try failed: " +
-                    ((r.last.result || "").indexOf(r.name + ": ") === 0 ? (r.last.result || "").slice(r.name.length + 2) : r.last.result || "no reason given")}</span>
-                  : <span className="dot off">Not updated yet</span>}</td>
-                <td className="act">{mayAct && !r.busy && !r.held ? <ActButton label="Update"
-                  run={() => api("POST", "/api/admin/devices/" + d.id + "/other-updates", { winget_ids: [r.winget_id] }).then(() => {
-                    toast("Asked. The laptop updates " + r.name + " when it is online."); reload();
-                  })} /> : null}</td>
-              </tr>
-            ))}</tbody>
-          </table>
-          <p className="small" style={{ margin: "0", padding: "10px 16px 12px" }}>{(OTHER_RULE[ou.rule || ""] || "") + " The rule is in Settings, App updates."}</p>
-        </>}</div>
-      </section>
-      <section className="sect">
-        <div className="sh"><h2>Activity</h2>
-          <ChipGroup label="Show" items={CATEGORIES} selected={category}
-            onPick={(key) => { cat.current = key; setCategory(key); window.setTimeout(() => log.current?.reload().catch(failed), 0); }} /></div>
-        <div className="card">
-          <Timeline ctl={log}
-            load={(before, hid) => api("GET", "/api/admin/devices/" + did + "/events?category=" + cat.current + "&limit=50" +
-              (before ? "&before=" + before : "") + (hid ? "&hidden=1" : ""))}
-            emptyText={() => cat.current === "all" ? "Nothing recorded for this laptop yet" : "Nothing of this kind recorded"} />
-        </div>
-        <a href={"#/activity?tab=events&device=" + did + "&period=30d"} className="small">Search this laptop&apos;s activity by text or date</a>
-        <a href={"#/alerts?view=all&device=" + did} className="small">This laptop&apos;s alerts</a>
-      </section>
-      <section className="sect">
-        <div className="sh"><h2>Installed apps<span className="muted" style={{ fontWeight: 400, marginLeft: "6px" }}>
-          {apps ? (appsQ.current ? apps.total + " found" : apps.total) : ""}</span></h2>
-          <SearchBox id="daq" label="Search installed apps" placeholder="Search apps" value=""
-            onInput={(v) => { appsQ.current = v; loadApps().catch(failed); }} /></div>
-        <div className="tablebox">{apps ? (!apps.rows.length ? (
-          <div className="empty">{appsQ.current ? "No app matches \u201c" + appsQ.current + "\u201d" : "No apps reported yet"}</div>
-        ) : (
-          <table className="t">
-            <thead><tr><th scope="col">App</th><th scope="col">Version</th><th scope="col">Publisher</th><th scope="col">Installed</th>
-              <th scope="col">How it got there</th><th scope="col" className="act"><span className="sr">Uninstall</span></th></tr></thead>
-            <tbody>{apps.rows.map((r) => (
-              <tr key={r.key}>
-                <th scope="row"><div className="appcell"><AppIconOrSet name={r.name} sha={r.icon_sha256} size={28}
-                  after={() => { loadApps().catch(failed); }} />
-                  <span>{r.name}{r.scope === "user" ? <span className="small" style={{ display: "block" }}>Only for the person who installed it</span> : null}
-                    {!r.busy && r.last && !r.last.ok ? <span className="dot bad" style={{ display: "block", marginTop: "4px" }}
-                      title={r.last.result || ""}>{failedText(r)}</span> : null}</span></div></th>
-                <td>{r.version || ""}</td><td>{r.publisher || ""}</td><td>{installedText(r)}</td>
-                <td>{r.source === "admin_time" ? <span className="dot warn">{r.source_text}</span> : r.source_text}</td>
-                <td className="act">{r.busy ? <span className="dot warn">Uninstalling...</span>
-                  : r.kept ? <span className="small">{r.kept}</span>
-                  : mayUn ? <ActButton label={r.last && !r.last.ok ? "Try again" : "Uninstall"}
-                    confirm={uninstallQuestion(r)}
-                    run={() => api("POST", "/api/admin/devices/" + did + "/uninstall-other", { key: r.key }).then(() => {
-                      toast("Asked. The laptop uninstalls " + r.name + " now when it is online."); loadApps().catch(failed);
+          <section className="card box"><h2>Details</h2>
+            <div className="facts">
+              <Fact k="Windows build">{d.os_version || d.windows || "-"}</Fact>
+              <Fact k="Signed-in account">{si ? si.account || "-" : "Nobody"}</Fact>
+              <Fact k="Work email">{si && si.upn ? si.upn : "-"}</Fact>
+              <Fact k="Registered">{d.registered_utc ? when(d.registered_utc) : "-"}</Fact>
+              <Fact k="Last report">{d.last_seen_utc ? when(d.last_seen_utc) : "Never"}</Fact>
+              <Fact k="Last address"><span className="mono">{d.last_ip || "-"}</span></Fact>
+              <Fact k="Installed apps">{String(d.apps_count)}</Fact>
+            </div>
+          </section>
+      </> : null}
+      {tab === "store" ? <>
+        <section className="sect">
+          <div className="sh"><h2>IO Store apps</h2><span className="small">Installed and uninstalled as SYSTEM, so nobody needs admin rights for it</span></div>
+          {/* a test laptop (IT's own) also sees the IO Store apps IT is testing, before they are published */}
+          <div>{d.status === "active" ? (
+            <div className="card setrow">
+              <span style={{ flex: "1", minWidth: "0" }}><b style={{ fontWeight: 500 }}>Test laptop</b>
+                <span className="small" style={{ display: "block" }}>{me.role === "owner"
+                  ? "Its IO Store also shows the apps IT is testing, before they are published. Turn it on for IT's own laptops only."
+                  : "Only an IT owner can change this."}</span></span>
+              <span style={{ display: "inline-flex", alignItems: "center", gap: "8px" }}>
+                <button type="button" className="switch" role="switch" aria-checked={d.store_tester ? "true" : "false"}
+                  aria-label="Test laptop for new IO Store apps" disabled={me.role !== "owner" || testerBusy} onClick={() => {
+                    const want = !d.store_tester;
+                    setTesterBusy(true);
+                    api("POST", "/api/admin/devices/" + d.id + "/tester", { on: want }).then(() => {
+                      toast(want ? d.name + " is a test laptop: its IO Store also shows the apps being tested" : d.name + " is no longer a test laptop");
+                      reload();
+                    }).catch(failed).then(() => setTesterBusy(false));
+                  }} />
+                <span>{d.store_tester ? "On" : "Off"}</span></span>
+            </div>
+          ) : null}</div>
+          <div className="tablebox">{!st.rows.length ? (
+            <div className="empty">{st.reported ? "No IO Store apps on this laptop" : "Not reported yet. The agent reports it from version 5.0.0-dev.15 on."}</div>
+          ) : <>
+            <table className="t">
+              <thead><tr><th scope="col">App</th><th scope="col">State</th><th scope="col">Who may uninstall</th>
+                <th scope="col"><span className="sr">Actions</span></th></tr></thead>
+              <tbody>{st.rows.map((r) => (
+                <tr key={r.app_id}>
+                  <th scope="row"><div className="appcell"><AppIcon a={{ name: r.name, icon_sha256: r.icon_sha256 }} size={28} />
+                    <span>{r.name}{r.in_store ? null : <span className="muted"> (taken out of the IO Store)</span>}</span></div></th>
+                  <td><StoreState r={r} /></td>
+                  <td>{r.user_can_uninstall ? <span className="muted">The person may uninstall it</span> : <span className="muted">Only IT may uninstall it</span>}</td>
+                  <td className="act">{mayAct && r.present && !r.busy ? <ActButton label="Uninstall"
+                    confirm={"Uninstall " + r.name + " from " + d.name + "? It runs as SYSTEM on the laptop, without asking " +
+                      "the person. Anything they made with it outside the app's folder is kept."}
+                    run={() => api("POST", "/api/admin/devices/" + d.id + "/uninstall", { app_id: r.app_id }).then(() => {
+                      toast("Asked. The laptop uninstalls " + r.name + " now when it is online."); reload();
                     })} /> : null}</td>
-              </tr>
-            ))}</tbody>
-          </table>
-        )) : null}</div>
-      </section>
+                </tr>
+              ))}</tbody>
+            </table>
+            <p className="small" style={{ margin: "0", padding: "10px 16px 12px" }}>{st.updates_checked_utc
+              ? "Checked for newer versions " + when(st.updates_checked_utc) + (st.updates_note ? ". The check did not work: " + st.updates_note : "")
+              : "Not checked for newer versions yet (the agent checks once a day)"}</p>
+            {st.auto && (st.auto.held || !st.auto.hold_metered) ? <p className="small" style={{ margin: "0", padding: "0 16px 12px" }}>
+              {st.auto.held === "auto_off"
+                ? "Automatic updates are off on this laptop" + (st.auto.by ? ", turned off by " + st.auto.by : "") +
+                  (st.auto.utc ? " " + when(st.auto.utc) : "") + " (IO Store app, Settings). IT can't update apps here; the person updates them."
+                : st.auto.held === "metered"
+                  ? "On a metered connection now: automatic updates wait until it is not."
+                  : "Automatic updates also run on metered connections here (the person's choice)."}
+            </p> : null}
+          </>}</div>
+        </section>
+      </> : null}
+      {tab === "apps" ? <>
+        <section className="sect">
+          <div className="sh"><h2>Installed apps<span className="muted" style={{ fontWeight: 400, marginLeft: "6px" }}>
+            {apps ? (appsQ.current ? apps.total + " found" : apps.total) : ""}</span></h2>
+            <SearchBox id="daq" label="Search installed apps" placeholder="Search apps" value=""
+              onInput={(v) => { appsQ.current = v; setAppsAt(0); loadApps().catch(failed); }} /></div>
+          <ChipGroup label="Kind of app" items={kindChips} selected={kind} onPick={(k) => { setKind(k); setAppsAt(0); }} />
+          <div className="tablebox">{apps ? (!apps.rows.length ? (
+            <div className="empty">{appsQ.current ? "No app matches \u201c" + appsQ.current + "\u201d" : "No apps reported yet"}</div>
+          ) : !kindRows.length ? (
+            <div className="empty">No app of this kind{appsQ.current ? " matches \u201c" + appsQ.current + "\u201d" : " on this laptop"}</div>
+          ) : (
+            <table className="t">
+              <thead><tr><th scope="col">App</th><th scope="col">Version</th><th scope="col">Publisher</th><th scope="col">Installed</th>
+                <th scope="col">How it got there</th><th scope="col" className="act"><span className="sr">Uninstall</span></th></tr></thead>
+              <tbody>{pageRows.map((r) => (
+                <tr key={r.key}>
+                  <th scope="row"><div className="appcell"><AppIconOrSet name={r.name} sha={r.icon_sha256} size={28}
+                    after={() => { loadApps().catch(failed); }} />
+                    <span>{r.name}{r.scope === "user" ? <span className="small" style={{ display: "block" }}>Only for the person who installed it</span> : null}
+                      {!r.busy && r.last && !r.last.ok ? <span className="dot bad" style={{ display: "block", marginTop: "4px" }}
+                        title={r.last.result || ""}>{failedText(r)}</span> : null}</span></div></th>
+                  <td>{r.version || ""}</td><td>{r.publisher || ""}</td><td>{installedText(r)}</td>
+                  <td>{r.source === "admin_time" ? <span className="dot warn">{r.source_text}</span> : r.source_text}</td>
+                  <td className="act">{r.busy ? <span className="dot warn">Uninstalling...</span>
+                    : r.kept ? <span className="small">{r.kept}</span>
+                    : mayUn ? <ActButton label={r.last && !r.last.ok ? "Try again" : "Uninstall"}
+                      confirm={uninstallQuestion(r)}
+                      run={() => api("POST", "/api/admin/devices/" + did + "/uninstall-other", { key: r.key }).then(() => {
+                        toast("Asked. The laptop uninstalls " + r.name + " now when it is online."); loadApps().catch(failed);
+                      })} /> : null}</td>
+                </tr>
+              ))}</tbody>
+            </table>
+          )) : null}</div>
+          {kindRows.length > APPS_PAGE ? <Pager d={{ rows: pageRows, total: kindRows.length, offset: appsAt, limit: APPS_PAGE }}
+            go={(o) => setAppsAt(o)} /> : null}
+        </section>
+      </> : null}
+      {tab === "updates" ? <>
+        {/* updates of the apps that are not in the IO Store (everything else winget knows on this laptop) */}
+        <section className="sect">
+          <div className="sh"><h2>Updates of other apps</h2>
+            <span>{mayAct && free.length > 1 ? <ActButton className="btn" label={<><Icon name="refresh" size={16} />{"Update all " + free.length}</>}
+              confirm={"Update " + free.length + " apps on " + d.name + " to their newest version? It runs in the background " +
+                "(as SYSTEM for apps installed for everyone; apps in a person's own profile are updated by their IO Store app while they are signed in)."}
+              run={() => api<{ jobs: number }>("POST", "/api/admin/devices/" + d.id + "/other-updates", { all: true }).then((r) => {
+                toast(plural(r.jobs, "update") + " asked. The laptop does them when it is online."); reload();
+              })} /> : null}</span></div>
+          <div className="tablebox">{!others.length ? (
+            <div className="empty">{st.updates_checked_utc ? "Every other app winget knows here is up to date"
+              : "Not checked yet (the agent checks once a day, from version 5.0.0-rc.15 on)"}</div>
+          ) : <>
+            <table className="t">
+              <thead><tr><th scope="col">App</th><th scope="col">Version</th><th scope="col">Installed for</th>
+                <th scope="col">State</th><th scope="col"><span className="sr">Actions</span></th></tr></thead>
+              <tbody>{others.map((r) => (
+                <tr key={r.winget_id + "|" + (r.sid || "")}>
+                  <th scope="row"><div className="appcell"><AppIconOrSet name={r.name} sha={r.icon_sha256} size={28} after={reload} />
+                    <span>{plainName(r.name, [r.installed])}<span className="small mono" style={{ display: "block" }}>{r.winget_id}</span></span></div></th>
+                  <td className="nw">{(r.installed || "?") + " \u2192 "}<b style={{ fontWeight: 500 }}>{r.available}</b></td>
+                  <td>{r.sid ? <span className="muted">Only in the person&apos;s own profile</span> : <span className="muted">Everyone on the laptop</span>}</td>
+                  <td>{r.busy ? <span className="dot warn">{r.busy === "sent" ? "Updating..." : r.busy === "waiting" ?
+                      "Waits until the app is closed" : "Waiting for the laptop"}</span>
+                    : r.held ? <span className="muted">Held by IT at its version</span>
+                    : r.last && !r.last.ok && r.last.to === r.available ? <span className="dot bad" title={r.last.result || ""}>{"Last try failed: " +
+                      ((r.last.result || "").indexOf(r.name + ": ") === 0 ? (r.last.result || "").slice(r.name.length + 2) : r.last.result || "no reason given")}</span>
+                    : <span className="dot off">Not updated yet</span>}</td>
+                  <td className="act">{mayAct && !r.busy && !r.held ? <ActButton label="Update"
+                    run={() => api("POST", "/api/admin/devices/" + d.id + "/other-updates", { winget_ids: [r.winget_id] }).then(() => {
+                      toast("Asked. The laptop updates " + r.name + " when it is online."); reload();
+                    })} /> : null}</td>
+                </tr>
+              ))}</tbody>
+            </table>
+            <p className="small" style={{ margin: "0", padding: "10px 16px 12px" }}>{(OTHER_RULE[ou.rule || ""] || "") + " The rule is in Settings, App updates."}</p>
+          </>}</div>
+        </section>
+      </> : null}
+      {tab === "admins" ? <div className="setgrid">
+          <section className="card box"><h2>Administrators group</h2>
+            <p className="sub">Everyone with admin rights on this laptop. Red: the person using it, or someone added after the agent started.</p>
+            {!d.admins.length ? <div className="muted">Not reported yet</div> : (
+              <div className="tablebox" style={{ boxShadow: "none" }}><table className="t">
+                <thead><tr><th scope="col" className="member">Member</th><th scope="col">What it is</th></tr></thead>
+                <tbody>{d.admins.map((m, i) => {
+                  const bad = m.flag || m.kind === "user" || m.kind === "added";
+                  const raw = m.name === m.sid;
+                  return <tr key={i}><th scope="row" className={raw ? "member sid" : "member"} title={raw ? m.sid : m.name}>{m.name}</th>
+                    <td>{bad ? <span className="dot bad">{m.text}</span> : <span className="muted">{m.text}</span>}</td></tr>;
+                })}</tbody>
+              </table></div>
+            )}
+          </section>
+          <section className="card box"><h2>Local accounts</h2>
+            <p className="sub">Accounts that exist only on this laptop. A new one is a red alert.</p>
+            {!d.accounts.length ? <div className="muted">Not reported yet</div> : (
+              <div className="tablebox" style={{ boxShadow: "none" }}><table className="t">
+                <thead><tr><th scope="col">Account</th><th scope="col">State</th><th scope="col"><span className="sr">New</span></th></tr></thead>
+                <tbody>{d.accounts.map((a, i) => (
+                  <tr key={i}><th scope="row">{a.name}</th>
+                    <td>{a.enabled ? <span className="dot">Turned on</span> : <span className="dot off">Turned off</span>}</td>
+                    <td>{a.new ? <span className="dot bad">New</span> : ""}</td></tr>
+                ))}</tbody>
+              </table></div>
+            )}
+          </section>
+      </div> : null}
+      {tab === "activity" ? <>
+        <section className="sect">
+          <div className="sh"><h2>Activity</h2>
+            <ChipGroup label="Show" items={CATEGORIES} selected={category}
+              onPick={(key) => { cat.current = key; setCategory(key); window.setTimeout(() => log.current?.reload().catch(failed), 0); }} /></div>
+          <div className="card">
+            <Timeline ctl={log}
+              load={(before, hid) => api("GET", "/api/admin/devices/" + did + "/events?category=" + cat.current + "&limit=20" +
+                (before ? "&before=" + before : "") + (hid ? "&hidden=1" : ""))}
+              emptyText={() => cat.current === "all" ? "Nothing recorded for this laptop yet" : "Nothing of this kind recorded"} />
+          </div>
+          <a href={"#/activity?tab=events&device=" + did + "&period=30d"} className="small">Search this laptop&apos;s activity by text or date</a>
+          <a href={"#/alerts?view=all&device=" + did} className="small">This laptop&apos;s alerts</a>
+        </section>
+      </> : null}
+      </div>
     </div>
   );
 }

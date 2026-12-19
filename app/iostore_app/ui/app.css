@@ -304,6 +304,9 @@ label.check input{margin-top:2px;accent-color:var(--acc);width:17px;height:17px;
 /* the app page: Details and your requests stay in view beside the description while it scrolls */
 .cols>.appside{position:sticky;top:0}
 .reqcard .rows.mini{padding:0;margin:6px -10px -8px;background:none;box-shadow:none}
+.reqcard .rows.mini.all{max-height:min(420px,50vh);overflow-y:auto}
+.reqcard .reqmore{margin:12px 0 -4px -13px}
+.apppage>.reqcard{margin-top:16px}
 .rows.mini .row.mini{grid-template-columns:minmax(0,1fr) auto;padding:12px 10px}
 .rows.mini .row.mini .sub{margin-top:0;font-size:13px;color:var(--ink2)}
 @media (max-width:1000px){.cols>.appside{position:static}}

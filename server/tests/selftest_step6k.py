@@ -167,7 +167,7 @@ def fake(args) -> int:
           and "dt.everyone === false && dt.person === true" in pj)
     css = (Path(args.app_src) / "iostore_app" / "ui" / "app.css").read_text(encoding="utf-8")
     js = (Path(args.app_src) / "iostore_app" / "ui" / "app.js").read_text(encoding="utf-8")
-    check("The app page: Details and your requests sit together on the right and stay in view (no empty column); an app "
+    check("The app page: Details stays in view on the right, your requests sit under both columns (no empty column); an app "
           "only for you is never described as installing 'for this laptop'",
           'h("div", { class: "stack appside" },' in js and "function requestMini(r)" in js
           and ".cols>.appside{position:sticky;top:0}" in css

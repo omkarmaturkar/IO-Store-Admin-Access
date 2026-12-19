@@ -1,4 +1,5 @@
-"""Self-test, Step 11 (5.0.0-rc.30): the IO Store app's Settings page, app logos, the app page, notifications.
+"""Self-test, Step 11 (5.0.0-rc.30 and rc.31): the IO Store app's Settings page, app logos, the app page, notifications;
+the panel's laptop page in tabs (rc.31).
 
     part A (nothing real is run: a pretend laptop, the demo data):
     python tests\\selftest_step11.py fake --data C:\\IOStore\\dev\\demo-data --agent-src C:\\IOStore\\src\\agent --app-src C:\\IOStore\\src\\app
@@ -17,6 +18,9 @@ Checked:
    declared twice in the page script, so the page stopped after its top card).
  - What IO Store collects is no longer shown to staff.
  - An uninstall from the person's own profile ends with a Windows notification (unless notifications for apps are off).
+ - The panel's laptop page is in tabs (Overview, IO Store apps, Installed apps, Updates, Admin rights, Activity), so
+   nothing is a long scroll away; installed apps by kind (for everyone, Microsoft Store, own profile), 20 at a time.
+ - An app's page in the IO Store app: your 3 newest requests under both columns, the rest behind Show all.
 """
 
 from __future__ import annotations
@@ -298,6 +302,21 @@ def fake(args) -> int:
                     c.execute(f"UPDATE jobs SET status='cancelled' WHERE id IN ({','.join('?' * len(made_jobs))}) "
                               "AND status IN ('queued','sent')", made_jobs)
         dtsx = dtxt
+        uitxt = (Path(__file__).resolve().parent.parent / "panel-src" / "lib" / "ui.tsx")
+        utxt = uitxt.read_text(encoding="utf-8") if uitxt.exists() else ""
+        apptxt = (Path(__file__).resolve().parent.parent / "panel-src" / "shell" / "App.tsx")
+        atxt = apptxt.read_text(encoding="utf-8") if apptxt.exists() else ""
+        check("The panel's laptop page is in tabs: Overview, IO Store apps, Installed apps, Updates, Admin rights, Activity "
+              "(before: one long page); a link can open a tab (?tab=), the arrow keys move between them",
+              not dsrc.exists() or (all(x in dtsx for x in ('<Tabs label="Laptop" idBase="dev"', 'role="tabpanel"',
+                                                             '"IO Store apps"', '"Installed apps"', '"Updates"', '"Admin rights"',
+                                                             '"Activity"', '"?tab=" + key'))
+                                    and 'role="tablist"' in utxt and 'e.key === "ArrowRight"' in utxt
+                                    and "tab={route.params.tab}" in atxt))
+        check("Installed apps: by kind (all, for everyone, Microsoft Store, own profile), searched, 20 at a time with "
+              "Previous and Next; the activity shows 20 at a time", not dsrc.exists() or (
+                  "const APPS_PAGE = 20;" in dtsx and '{ key: "store", label: "Microsoft Store" }' in dtsx
+                  and "<Pager d={{ rows: pageRows" in dtsx and '"&limit=20" +' in dtsx))
         check("The panel shows Uninstall on every app's row (each kind says how the laptop does it), Try again after a "
               "failure", not dsrc.exists() or ("function uninstallQuestion(r: AppRow)" in dtsx and "mayUn ? <ActButton"
                                                in dtsx and 'r.scope === "machine" ? <ActButton' not in dtsx
@@ -496,6 +515,12 @@ def fake(args) -> int:
             check("The app's page draws About this app, How it installs, Details and Your requests after its top card",
                   all(x in js for x in ('"About this app"', '"How it installs"', '"Details"', '"Your requests for it"'))
                   and 'fact("In the IO Store since", dayText(a.added_utc))' in js)
+            css_app = (Path(args.app_src) / "iostore_app" / "ui" / "app.css").read_text(encoding="utf-8")
+            check("An app's page shows your 3 newest requests for it across the whole width under both columns, the rest "
+                  "behind Show all (in its own scroll), so no side is left empty however often you asked (rc.31)",
+                  "var REQS_SHOWN = 3;" in js and 'mine.slice(0, S.appReqAll ? mine.length : REQS_SHOWN)' in js
+                  and '"Show all " + mine.length' in js and 'appBox.appendChild(h("div", { class: "card pad reqcard" }' in js
+                  and ".apppage>.reqcard{margin-top:16px}" in css_app and ".reqcard .rows.mini.all{max-height:" in css_app)
             check("What IO Store collects is not shown to staff any more", "What IO Store collects" not in js
                   and "collectCard" not in js)
             check("Settings is in the menu (where the Dark and Light switch was); the page has App updates, "
