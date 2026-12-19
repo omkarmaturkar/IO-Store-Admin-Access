@@ -654,6 +654,15 @@
     if (p && p.update) p.update();
   }
 
+  // Refresh on pages with no button of their own: reads the page's data again now (it also comes by itself)
+  function refreshBtn(load) {
+    var b = h("button", { type: "button", class: "btn quiet" }, icon("refresh"), "Refresh");
+    b.addEventListener("click", function () {
+      busy(b, true, "Refreshing...");
+      Promise.resolve().then(load).catch(function () { return null; }).then(function () { busy(b, false); });
+    });
+    return b;
+  }
   function head(title, text, right) {
     return h("div", { class: "head" }, h("div", null, h("h1", null, title), text ? h("p", null, text) : null), right || null);
   }
@@ -1711,7 +1720,9 @@
       adminBox = h("div");
       var most = adminMinutes()[adminMinutes().length - 1];
       add(view, [head("Admin time", "Admin rights on this laptop for up to " + minutesText(most) + ", after IT says yes. You don't " +
-        "need admin time to install apps from the IO Store."), adminBox]);
+        "need admin time to install apps from the IO Store.", refreshBtn(function () {
+          return Promise.all([refreshStatus(), refreshRequests(true), refreshHealth(false)]);
+        })), adminBox]);
     },
     update: function () {
       if (!adminBox) return;
@@ -2264,7 +2275,9 @@
   PAGES.settings = {
     render: function (view) {
       setBox = h("div");
-      add(view, [head("Settings", "How the IO Store works on this laptop."), setBox]);
+      add(view, [head("Settings", "How the IO Store works on this laptop.", refreshBtn(function () {
+        return Promise.all([refreshSettings(), refreshStatus()]);
+      })), setBox]);
       refreshSettings();
     },
     update: function () {
@@ -2489,7 +2502,8 @@
       });
       sugList = h("div");
       sugAll = false;
-      add(view, [head("Suggest an app", "Missing an app you need for work? Tell IT. If IT agrees, it is added to the IO Store for everyone."),
+      add(view, [head("Suggest an app", "Missing an app you need for work? Tell IT. If IT agrees, it is added to the IO Store for everyone.",
+        refreshBtn(function () { return refreshRequests(true); })),
         h("div", { class: "cols" },
           h("div", { class: "card pad stack" },
             h("div", { class: "field" }, h("label", { for: "sugName" }, "App name"), name),

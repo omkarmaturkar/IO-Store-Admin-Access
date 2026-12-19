@@ -513,7 +513,7 @@ dialog.modal p.small{margin:0 0 14px;color:var(--ink2);line-height:1.5}
 .gico{width:28px;height:28px;flex:none;border-radius:8px;display:grid;place-items:center;background:var(--accs);color:var(--acc)}
 .gnone{padding:10px;color:var(--ink2);font-size:13px}
 .topright{display:flex;align-items:center;gap:10px;flex:none}
-@media (max-width:1320px){.topright .refreshbar>.small{display:none}}
+@media (max-width:1320px){.topright .refreshbar>.updtime{display:none}}
 .topright .refreshbar{margin:0;white-space:nowrap;gap:10px}
 .io a.iconbtn{position:relative;width:42px;height:42px;flex:none;border-radius:21px;display:grid;place-items:center;color:var(--ink2);border:1px solid var(--gline);
  background:linear-gradient(180deg,var(--shine),transparent 55%),var(--card);box-shadow:inset 0 1px 0 var(--ghi);-webkit-backdrop-filter:blur(var(--blur));backdrop-filter:blur(var(--blur))}
@@ -531,7 +531,7 @@ dialog.modal p.small{margin:0 0 14px;color:var(--ink2);line-height:1.5}
 .menu[hidden]{display:none}
 .io .menu a{padding:10px 12px;border-radius:10px;color:var(--ink)}
 .io .menu a:hover,.io .menu a:focus-visible{background:var(--hover);color:var(--ink)}
-@media (max-width:1100px){.mebtn .mewho,.topright .refreshbar .small{display:none}.gsearch kbd{display:none}}
+@media (max-width:1100px){.mebtn .mewho,.topright .refreshbar .updtime,.topright .refreshbar .rlabel{display:none}.gsearch kbd{display:none}}
 
 /* side panel */
 .drawerwrap{position:fixed;inset:0;z-index:60}
@@ -621,3 +621,8 @@ pre.code.out{display:block;margin:6px 0 0;padding:10px 12px;border-radius:8px;ba
   letter-spacing:0;white-space:pre-wrap;overflow-wrap:anywhere;max-height:260px;overflow:auto;scrollbar-width:thin}
 /* a laptop screen at 150% (1280 wide): a narrower menu and less space in table cells, so no table scrolls sideways */
 @media (max-width:1400px){.side{flex-basis:252px;max-width:252px}.t th,.t td{padding:12px 12px}.main{padding-right:24px;padding-left:22px}}
+
+/* Back on pages opened from another page (a laptop, a person, one laptop's activity) */
+.crumbrow{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+.crumbrow .crumb{margin:0}
+.backbtn{padding-left:8px}

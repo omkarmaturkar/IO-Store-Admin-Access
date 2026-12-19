@@ -331,7 +331,7 @@ export function App() {
                 {me ? (
                   <div className="refreshbar">
                     <span className="live" title="New activity shows by itself within a second or two">Live</span>
-                    <span className="small muted">{"Updated " + hm(updated) + ":" + two(updated.getSeconds())}</span>
+                    <span className="small muted updtime">{"Updated " + hm(updated) + ":" + two(updated.getSeconds())}</span>
                     <button type="button" className={"btn quiet small" + (turning ? " turning" : "")} title="Load the newest data now"
                       disabled={turning} onClick={() => {
                         const fn = pageRefresh.current;
@@ -342,7 +342,7 @@ export function App() {
                         }
                         setTurning(true);
                         Promise.all([refreshSummary(false), fn()]).then(markUpdated).catch(failed).then(() => setTurning(false));
-                      }}><Icon name="refresh" />Refresh</button>
+                      }}><Icon name="refresh" /><span className="rlabel">Refresh</span></button>
                   </div>
                 ) : null}
               </div>

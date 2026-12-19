@@ -11,7 +11,7 @@ import { installedText, plural, when } from "../lib/format";
 import { Icon } from "../lib/icons";
 import { useAlive, useNav, usePageRefresh, usePanel } from "../lib/panel";
 import type { Health, IntuneInfo } from "../lib/types";
-import { ActButton, ChipGroup, Fact, HealthFacts, IntuneFacts, Pager, SearchBox, StatusDot, Tabs } from "../lib/ui";
+import { ActButton, BackButton, ChipGroup, Fact, HealthFacts, IntuneFacts, Pager, SearchBox, StatusDot, Tabs } from "../lib/ui";
 
 interface StoreRow {
   app_id: number; name: string; icon_sha256?: string | null; in_store?: boolean; user_can_uninstall?: boolean;
@@ -167,7 +167,7 @@ export function DevicePage({ did, tab: askedTab }: { did: number; tab?: string }
   return (
     <div className="sect" style={{ gap: "20px" }}>
       <div className="sect" style={{ gap: "12px" }}>
-        <div className="crumb"><a href="#/devices">Devices</a>{" / " + d.name}</div>
+        <div className="crumbrow"><BackButton fallback="#/devices" /><div className="crumb"><a href="#/devices">Devices</a>{" / " + d.name}</div></div>
         <div className="head">
           <div className="headwho"><span className="av3" aria-hidden="true"><Icon name="laptop" size={24} /></span>
             <div><h1>{d.name}</h1>
@@ -425,7 +425,7 @@ export function MdmPage({ iid }: { iid: number }) {
   if (!d) return <div className="sect" style={{ gap: "24px" }}><div className="empty">Loading...</div></div>;
   return (
     <div className="sect" style={{ gap: "24px" }}>
-      <div className="crumb"><a href="#/devices">Devices</a>{" / " + d.name}</div>
+      <div className="crumbrow"><BackButton fallback="#/devices" /><div className="crumb"><a href="#/devices">Devices</a>{" / " + d.name}</div></div>
       <div className="head"><div className="headwho"><span className="av3" aria-hidden="true"><Icon name="laptop" size={24} /></span>
         <div><h1>{d.name}</h1><div className="sub">{d.model || "Model not known"}{", "}
           {d.person ? <a href={"#/person/" + d.person.id}>{d.person.name}</a> : "no primary user in Intune"}</div></div></div></div>

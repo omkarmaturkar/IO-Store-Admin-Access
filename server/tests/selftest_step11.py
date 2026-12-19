@@ -21,6 +21,7 @@ Checked:
  - The panel's laptop page is in tabs (Overview, IO Store apps, Installed apps, Updates, Admin rights, Activity), so
    nothing is a long scroll away; installed apps by kind (for everyone, Microsoft Store, own profile), 20 at a time.
  - An app's page in the IO Store app: your 3 newest requests under both columns, the rest behind Show all.
+ - rc.33: Back on pages opened from another page; Refresh on every page, also on smaller screens.
  - rc.32: the panel's messages show inside an open dialog; Give admin time says when the person is you; no empty side
    next to a long list (Suggest an app, Approvals, every two-column page); the store's rows of apps fill the width.
 """
@@ -331,6 +332,18 @@ def fake(args) -> int:
         pcss = (Path(__file__).resolve().parent.parent / "iostore_server" / "web" / "assets" / "app.css").read_text(encoding="utf-8")
         check("Approvals: the shorter side (the list, or the picked request) stays in view, so no side is left empty",
               ".split>*{position:sticky;top:16px}" in pcss and ".toast.inmodal{" in pcss)
+        navt = (Path(__file__).resolve().parent.parent / "panel-src" / "lib" / "nav.ts")
+        nav_t = navt.read_text(encoding="utf-8") if navt.exists() else ""
+        pers = (Path(__file__).resolve().parent.parent / "panel-src" / "pages" / "Person.tsx")
+        pers_t = pers.read_text(encoding="utf-8") if pers.exists() else ""
+        check("Back on the pages opened from another page (a laptop, an Intune-only laptop, a person, one laptop's "
+              "activity): to the page you came from in the panel, or the page above when opened directly (rc.33)",
+              not navt.exists() or ("export function goBack(fallback: string)" in nav_t and "window.history.back()" in nav_t
+                                    and dtsx.count('<BackButton fallback="#/devices" />') == 2
+                                    and '<BackButton fallback="#/users" />' in pers_t))
+        check("Refresh stays in the top bar on smaller screens too (it was hidden with the 'Updated' time below 1320 "
+              "pixels; now only its word goes below 1100)", ".topright .refreshbar>.updtime{display:none}" in pcss
+              and ".topright .refreshbar>.small{display:none}" not in pcss and 'className="rlabel">Refresh' in atxt)
         check("Give admin time says before the click when the person signed in is you (nobody gives admin time to "
               "themselves, unless IT allows it for testing), and its button waits", not give_t.exists() or (
                   "const selfBlocked = !!(t && t.self && !d.self_until);" in givet and "|| selfBlocked}" in givet))
@@ -548,6 +561,9 @@ def fake(args) -> int:
                   and 'mine.slice(0, sugAll ? mine.length : SUGS_SHOWN)' in js
                   and ".grid.mini{grid-template-columns:repeat(auto-fit," in css_app
                   and ".nowstrip{display:grid;grid-template-columns:repeat(auto-fit," in css_app)
+            check("The IO Store app: Refresh on Admin time, Suggest an app and Settings too (the other pages had one), "
+                  "and Back on an app's page", "function refreshBtn(load)" in js and js.count("refreshBtn(function ()") == 3
+                  and 'class: "btn quiet back"' in js)
             check("What IO Store collects is not shown to staff any more", "What IO Store collects" not in js
                   and "collectCard" not in js)
             check("Settings is in the menu (where the Dark and Light switch was); the page has App updates, "

@@ -3,6 +3,7 @@ import { cloneElement, isValidElement, useEffect, useId, useRef, useState } from
 import type { KeyboardEvent, ReactElement, ReactNode } from "react";
 import { failed, toast, modalOpen, useToast } from "./api";
 import { Icon } from "./icons";
+import { goBack } from "./nav";
 import { minText, minutesAgo, when } from "./format";
 import type { AdminState, Health, IntuneInfo, OnOffValue, Summary } from "./types";
 
@@ -39,6 +40,12 @@ export function SearchBox({ id, label, placeholder, value, onInput }: {
         }} />
     </div>
   );
+}
+
+/** Back: to the page you came from in the panel, or to "fallback" (the page above) when opened directly */
+export function BackButton({ fallback }: { fallback: string }) {
+  return <button type="button" className="btn quiet small backbtn" onClick={() => goBack(fallback)} title="Back to the page before">
+    <Icon name="back" />Back</button>;
 }
 
 export interface TabItem { key: string; label: string; count?: number | string | null; warn?: boolean }

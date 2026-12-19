@@ -8,7 +8,7 @@ import { minText, minutesAgo, when } from "../lib/format";
 import { Icon } from "../lib/icons";
 import { useAlive, useNav, usePageRefresh, usePanel } from "../lib/panel";
 import type { Health } from "../lib/types";
-import { ChipGroup, LaptopTag, Select, StatusDot } from "../lib/ui";
+import { ChipGroup, LaptopTag, Select, StatusDot, BackButton } from "../lib/ui";
 
 interface PersonData {
   id: number; name: string; initials: string; upn?: string; job_title?: string | null; department?: string | null;
@@ -87,7 +87,7 @@ export function PersonPage({ pid }: { pid: number }) {
   return (
     <div className="sect" style={{ gap: "28px" }}>
       <div className="sect" style={{ gap: "12px" }}>
-        <div className="crumb"><a href="#/users">Users</a>{" / " + p.name}</div>
+        <div className="crumbrow"><BackButton fallback="#/users" /><div className="crumb"><a href="#/users">Users</a>{" / " + p.name}</div></div>
         <div className="head">
           <div className="headwho"><span className="av3" aria-hidden="true">{p.initials}</span>
             <div><h1>{p.name}</h1>

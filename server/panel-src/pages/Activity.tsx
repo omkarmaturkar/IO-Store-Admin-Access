@@ -8,7 +8,7 @@ import { dateText, fmtNum, hm, isoDay, localDay, toDate, when } from "../lib/for
 import { Icon } from "../lib/icons";
 import { useAlive, useNav, usePageRefresh } from "../lib/panel";
 import type { EventRow } from "../lib/types";
-import { ChipGroup, SearchBox } from "../lib/ui";
+import { ChipGroup, SearchBox, BackButton } from "../lib/ui";
 
 const PERIODS = [{ key: "today", label: "Today" }, { key: "yesterday", label: "Yesterday" },
   { key: "7d", label: "Last 7 days" }, { key: "30d", label: "Last 30 days" }, { key: "custom", label: "Choose dates" }];
@@ -259,6 +259,7 @@ export function ActivityPage({ params }: { params: Record<string, string> }) {
 
   return (
     <div className="sect" style={{ gap: "16px" }}>
+      {params.device || params.person ? <div className="crumbrow"><BackButton fallback="#/activity" /></div> : null}
       <div className="head"><div><h1>Activity</h1>
         <div className="sub">What happened on every laptop and in this panel. Pick a period, then look per laptop or at every event.</div></div>
         <div className="headright"><a className="btn" download="" href={"/api/admin/events.csv?" + query(s, s.tab === "events")}>
