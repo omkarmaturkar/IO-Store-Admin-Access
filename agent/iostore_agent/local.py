@@ -381,9 +381,21 @@ class AgentFiles:
         _write_atomic(self.health_path, json.dumps(data, sort_keys=True, indent=1) + "\n")
 
     def read_enroll(self) -> dict | None:
-        """The server and laptop code install.ps1 left for registration (None when there is none)."""
+        """The server install.ps1 left for joining (None when there is none). The laptop joins by its Windows device
+        proof; a laptop code is in it only on the PC where IO Store is built (test copies)."""
         data = self._read_json(self.enroll_path)
-        return data if data and data.get("server") and data.get("code") else None
+        return data if data and data.get("server") else None
+
+    def read_join(self) -> dict | None:
+        """How joining stands, for the IO Store app: waiting for IT, refused, or why it could not join yet."""
+        return self._read_json(self.dir / "join.json")
+
+    def write_join(self, data: dict | None) -> None:
+        path = self.dir / "join.json"
+        if data is None:
+            path.unlink(missing_ok=True)
+        else:
+            _write_atomic(path, json.dumps(data, sort_keys=True) + "\n")
 
     def clear_enroll(self) -> None:
         try:

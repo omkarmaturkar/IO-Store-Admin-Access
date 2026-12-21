@@ -672,8 +672,9 @@ class Agent:
                         log.exception("Problem registering")
                 if not loaded:
                     if not waiting_logged:
-                        log.info("Not registered yet. Waiting for registration (python -m iostore_agent register"
-                                 "%s).", ", or the laptop code from the package" if self.files.read_enroll() else "")
+                        log.info("Not registered yet. %s", "Joining the server the package named (Windows device "
+                                 "proof, or IT allows it in the panel)." if self.files.read_enroll() else
+                                 "Waiting for the IO Store package (install.ps1) or: python -m iostore_agent register.")
                         waiting_logged = True
                     stop.wait(5)
                     continue

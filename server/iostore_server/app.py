@@ -32,7 +32,7 @@ from starlette.responses import FileResponse, HTMLResponse, JSONResponse, Redire
 from starlette.routing import Mount, Route
 from starlette.staticfiles import StaticFiles
 
-from . import (VERSION, activity, admintime, adminwatch, agentapi, golive, offsite, retention, summary, alertq, alerts, approvals, audit, backup, enroll, graph,
+from . import (VERSION, activity, admintime, adminwatch, agentapi, golive, joining, offsite, retention, summary, alertq, alerts, approvals, audit, backup, enroll, graph,
                iconbank, live, mailer, msauth, otherapps, otherupdates, people, policy, requestrules, sdnotify, security,
                selfapproval, selfcheck, store, updates, views)
 from .db import Database
@@ -195,9 +195,9 @@ def text_field(data: dict, name: str, max_len: int = 500) -> str:
     return value
 
 
-def store_logos_here(db: Database, cfg) -> bool:
-    """The Microsoft Store's logos are looked for by the real server only: not by the demo, not by a test copy (their
-    apps keep the pictures the self-tests expect; nothing goes to the internet from them)."""
+def real_server(db: Database, cfg) -> bool:
+    """The company's own server: not the demo, not a test copy (TEST-COPY.txt). Only the real server looks for the
+    Microsoft Store's logos, and only the demo and test copies still take laptop codes (the self-tests)."""
     try:
         if (Path(cfg.data_dir) / "TEST-COPY.txt").exists():
             return False
@@ -206,6 +206,9 @@ def store_logos_here(db: Database, cfg) -> bool:
         return not (row and row["value"] == "1")
     except Exception:  # noqa: BLE001
         return False
+
+
+store_logos_here = real_server
 
 
 class Housekeeping(threading.Thread):
@@ -247,6 +250,7 @@ class Housekeeping(threading.Thread):
                     security.remove_old_sessions(self.db, self.cfg)
                     agentapi.clean_old_ids(self.db)
                     store.check_licences(self.db)       # more laptops than licences: a red alert
+                    joining.forget_old(self.db)         # laptops waiting or refused, not heard from for 30 days
                 if summary.due(self.db):                # Monday morning: the weekly summary email
                     summary.send(self.db, self.cfg, golive=golive_view(self.db, self.cfg),
                                  offsite=offsite.view(self.db, self.cfg))
@@ -274,6 +278,7 @@ def create_app(cfg, db: Database | None = None, start_workers: bool = True) -> S
     db = db or Database(cfg)
     limiter = security.AddressLimiter()
     register_limiter = security.AddressLimiter(limit=10, window=600)
+    join_limiter = security.AddressLimiter(limit=120, window=600)   # every challenge and join counts
     agent_auth = agentapi.AgentAuth(db)
     workers: list = []
     state = {"demo": None}
@@ -1435,13 +1440,22 @@ def create_app(cfg, db: Database | None = None, start_workers: bool = True) -> S
             raise ApiError(400, str(exc))
         return JSONResponse({"ok": True, "user": user})
 
-    # ---------------------------------------------------------------- API: laptop codes (owner)
+    # ---------------------------------------------------------------- API: laptop codes (demo and test copies only)
+    async def codes_off() -> bool:
+        return await run_in_threadpool(real_server, db, cfg)
+
     async def api_codes(request: Request):
         await need(request, roles=("owner",))
+        if await codes_off():
+            raise ApiError(404, "Laptop codes are not used any more: laptops join by themselves (Devices, Waiting "
+                           "to join).")
         return JSONResponse({"codes": await run_in_threadpool(enroll.list_codes, db)})
 
     async def api_code_create(request: Request):
         s = await need(request, roles=("owner",), csrf=True)
+        if await codes_off():
+            raise ApiError(404, "Laptop codes are not used any more: laptops join by themselves (Devices, Waiting "
+                           "to join).")
         data = await read_json(request)
         label = text_field(data, "label", 80)
         try:
@@ -1458,6 +1472,22 @@ def create_app(cfg, db: Database | None = None, start_workers: bool = True) -> S
         if not ok:
             raise ApiError(404, "This code does not exist.")
         return JSONResponse({"ok": True})
+
+    # ---------------------------------------------------------------- API: laptops waiting to join
+    async def api_joins(request: Request):
+        await need(request)
+        return JSONResponse(await run_in_threadpool(joining.waiting_list, db))
+
+    async def api_join_decide(request: Request):
+        s = await need(request, roles=("owner", "approver"), csrf=True)
+        if request.path_params["what"] not in ("allow", "refuse"):
+            raise ApiError(404, "Not found.")
+        allow = request.path_params["what"] == "allow"
+        try:
+            result = await run_in_threadpool(joining.decide, db, request.path_params["jid"], allow, actor_of(s))
+        except agentapi.AgentError as exc:
+            raise ApiError(exc.status, exc.message)
+        return JSONResponse(result)
 
     # ---------------------------------------------------------------- API: overview, devices, apps
     async def api_overview(request: Request):
@@ -1578,12 +1608,34 @@ def create_app(cfg, db: Database | None = None, start_workers: bool = True) -> S
                                  "code": "rate_limited"}, status_code=429)
         try:
             data = agent_json(await agent_body(request))
-            result = await run_in_threadpool(agentapi.register, db, data, address)
+            codes = not await run_in_threadpool(real_server, db, cfg)
+            result = await run_in_threadpool(agentapi.register, db, data, address, codes)
         except agentapi.AgentError as exc:
             if exc.code in ("bad_code", "bad_request", "already_active"):
                 register_limiter.failed(address)
             return agent_error(exc)
         return JSONResponse(result)
+
+    async def api_agent_join_challenge(request: Request):
+        address = client_address(request, cfg)
+        if join_limiter.blocked(address):
+            return JSONResponse({"error": "Too many tries from this address. Wait 10 minutes.", "code": "rate_limited"},
+                                status_code=429)
+        join_limiter.failed(address)
+        return JSONResponse({"ok": True, "nonce": joining.CHALLENGES.issue(), "seconds": joining.CHALLENGE_SECONDS})
+
+    async def api_agent_join(request: Request):
+        address = client_address(request, cfg)
+        if join_limiter.blocked(address):
+            return JSONResponse({"error": "Too many tries from this address. Wait 10 minutes.", "code": "rate_limited"},
+                                status_code=429)
+        join_limiter.failed(address)
+        try:
+            data = agent_json(await agent_body(request))
+            status, result = await run_in_threadpool(joining.join, db, cfg, data, address)
+        except agentapi.AgentError as exc:
+            return agent_error(exc)
+        return JSONResponse(result, status_code=status)
 
     def agent_handler(work):
         async def handler(request: Request):
@@ -1816,8 +1868,12 @@ def create_app(cfg, db: Database | None = None, start_workers: bool = True) -> S
         Route("/api/admin/enroll-codes", api_codes, methods=["GET"]),
         Route("/api/admin/enroll-codes", api_code_create, methods=["POST"]),
         Route("/api/admin/enroll-codes/{cid:int}/revoke", api_code_revoke, methods=["POST"]),
+        Route("/api/admin/joins", api_joins, methods=["GET"]),
+        Route("/api/admin/joins/{jid:int}/{what:str}", api_join_decide, methods=["POST"]),
         Route("/api/admin/devices/{did:int}/remove", api_device_remove, methods=["POST"]),
         Route("/api/agent/register", api_agent_register, methods=["POST"]),
+        Route("/api/agent/join/challenge", api_agent_join_challenge, methods=["POST"]),
+        Route("/api/agent/join", api_agent_join, methods=["POST"]),
         Route("/api/agent/heartbeat", api_agent_heartbeat, methods=["POST"]),
         Route("/api/agent/inventory", api_agent_inventory, methods=["POST"]),
         Route("/api/agent/events", api_agent_events, methods=["POST"]),

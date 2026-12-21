@@ -473,8 +473,8 @@ def fake(args) -> int:
           and "Start Menu\\Programs\\IO Store.lnk" in wd)
     check("The agent's folder is the same for the agent and the package",
           local.DEFAULT_DATA == r"C:\ProgramData\IOStore\Agent" and "DataDir     = Join-Path $env:ProgramData 'IOStore\\Agent'" in wd)
-    check("install.ps1 hands the code over the way the agent reads it (enroll.json: server, code)",
-          "'enroll.json'" in inst and "server = $Server; code = $Code.Trim()" in inst
+    check("install.ps1 hands the server over the way the agent reads it (enroll.json: server; no code any more, rc.36)",
+          "'enroll.json'" in inst and "@{ server = $Server }" in inst and "$Code" not in inst
           and files.enroll_path.name == "enroll.json")
     check("The watchdog waits for 6 missed health.json writes before restarting the agent",
           "HealthLimit = 180" in wd and selfcare.MONITOR_SECONDS * 6 <= 180)

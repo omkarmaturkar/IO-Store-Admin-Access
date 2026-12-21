@@ -10,6 +10,7 @@ these readers: use `with com():`.
 
 from __future__ import annotations
 
+import base64
 import concurrent.futures
 import contextlib
 import ctypes
@@ -230,6 +231,55 @@ def signed_in_user() -> dict | None:
         return {"account": f"{domain}\\{user}", "sid": sid, "upn": ident["upn"],
                 "display_name": ident["display_name"] or user, "session_id": session_id}
     return None
+
+
+# --------------------------------------------------------------------------- the Windows device certificate
+ENTRA_PROOF_SCRIPT = r"""
+$ErrorActionPreference = 'Stop'
+try {
+    $data = [Convert]::FromBase64String($env:IOS_JOIN_DATA)
+    $st = New-Object System.Security.Cryptography.X509Certificates.X509Store('My', 'LocalMachine')
+    $st.Open([System.Security.Cryptography.X509Certificates.OpenFlags]'ReadOnly, OpenExistingOnly')
+    $cs = @($st.Certificates | Where-Object { $_.Issuer -match 'CN=MS-Organization-Access' -and $_.HasPrivateKey -and
+        $_.NotAfter -gt (Get-Date) } | Sort-Object NotBefore -Descending)
+    $st.Close()
+    if (-not $cs.Count) {
+        ConvertTo-Json -Compress -InputObject @{ none = 'this laptop has no Windows device certificate (it is not joined to Microsoft Entra ID)' }
+        exit 0
+    }
+    $errs = @()
+    foreach ($c in $cs) {
+        try {
+            $k = [System.Security.Cryptography.X509Certificates.RSACertificateExtensions]::GetRSAPrivateKey($c)
+            if (-not $k) { $errs += 'no RSA key'; continue }
+            $sig = $k.SignData($data, [System.Security.Cryptography.HashAlgorithmName]::SHA256,
+                [System.Security.Cryptography.RSASignaturePadding]::Pkcs1)
+            ConvertTo-Json -Compress -InputObject @{ cert = [Convert]::ToBase64String($c.RawData); sig = [Convert]::ToBase64String($sig) }
+            exit 0
+        } catch { $errs += $_.Exception.Message }
+    }
+    ConvertTo-Json -Compress -InputObject @{ none = ('the Windows device certificate could not sign: ' + ($errs -join '; ')) }
+} catch {
+    ConvertTo-Json -Compress -InputObject @{ none = ('the Windows device certificate could not be read: ' + $_.Exception.Message) }
+}
+"""
+
+
+def entra_proof(data: bytes) -> tuple[dict | None, str]:
+    """Signs data with this laptop's Windows device certificate (Microsoft Entra ID, issued by MS-Organization-Access;
+    its key stays in the laptop, often in the TPM). Needs SYSTEM or admin rights. (proof {cert, sig}, why not)."""
+    env = dict(os.environ, IOS_JOIN_DATA=base64.b64encode(data).decode("ascii"))
+    try:
+        res = subprocess.run(["powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
+                              "-Command", ENTRA_PROOF_SCRIPT], capture_output=True, timeout=60, env=env,
+                             creationflags=CREATE_NO_WINDOW)
+        text = (res.stdout or b"").decode("utf-8", "replace").strip().splitlines()
+        out = json.loads(text[-1]) if text else {}
+    except (OSError, subprocess.SubprocessError, ValueError) as exc:
+        return None, f"the Windows device certificate could not be read ({type(exc).__name__})"
+    if isinstance(out, dict) and out.get("cert") and out.get("sig"):
+        return {"cert": str(out["cert"]), "sig": str(out["sig"])}, ""
+    return None, str((out or {}).get("none") or "no answer from PowerShell")[:200]
 
 
 # --------------------------------------------------------------------------- health

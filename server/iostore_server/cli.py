@@ -20,7 +20,7 @@ Commands:
     list-backups    show the backups that can be put back
     restore-backup  put a backup back (checked first; the database as it was is kept)
     fresh-start     a new, empty database that keeps the IT accounts, settings and IO Store apps
-    make-code       make a laptop code (printed once, for a script that registers a laptop)
+    make-code       make a laptop code (demo and test copies only: the self-tests)
     remove-laptop   remove a laptop, so its agent stops and it can register again
     laptop-info     show what the server knows about one laptop
     version         show the server version
@@ -418,7 +418,12 @@ def cmd_fresh_start(args) -> int:
 
 def cmd_make_code(args) -> int:
     from . import enroll
-    _cfg, db = _open(args)
+    from .app import real_server
+    cfg, db = _open(args)
+    if real_server(db, cfg):
+        print("FAIL laptop codes are not used any more: laptops join by themselves (admin panel: Devices, Waiting to "
+              "join). Codes are only for the demo and test copies.")
+        return 2
     result = enroll.create(db, args.label, args.uses, args.days, None, "command line on the server")
     print(f"CODE {result['code']}")
     return 0

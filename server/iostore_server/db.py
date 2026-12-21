@@ -687,6 +687,31 @@ MIGRATIONS: dict[int, list[str]] = {
         # (Check found no laptop with the app: often the company's logo), laptop (as Windows shows the installed app)
         "ALTER TABLE store_apps ADD COLUMN icon_from TEXT",
     ],
+    21: [
+        # laptops join without a code (joining.py): a laptop that could not prove with its Windows device
+        # certificate that it belongs to the company waits here until IT allows or refuses it
+        """CREATE TABLE join_requests (
+            id              INTEGER PRIMARY KEY,
+            name            TEXT NOT NULL,
+            serial          TEXT NOT NULL DEFAULT '',
+            model           TEXT NOT NULL DEFAULT '',
+            os_version      TEXT NOT NULL DEFAULT '',
+            agent_version   TEXT NOT NULL DEFAULT '',
+            public_key      TEXT NOT NULL UNIQUE,
+            person          TEXT NOT NULL DEFAULT '',
+            entra_device_id TEXT NOT NULL DEFAULT '',
+            address         TEXT NOT NULL DEFAULT '',
+            why             TEXT NOT NULL DEFAULT '',
+            status          TEXT NOT NULL DEFAULT 'waiting',
+            created_utc     TEXT NOT NULL,
+            seen_utc        TEXT NOT NULL,
+            tries           INTEGER NOT NULL DEFAULT 1,
+            decided_utc     TEXT,
+            decided_by      TEXT,
+            device_id       INTEGER REFERENCES devices(id)
+        )""",
+        "CREATE INDEX ix_join_requests_status ON join_requests(status, seen_utc)",
+    ],
 }
 
 # migrations that make a table again that other tables refer to: run with foreign key checks off (SQLite's own

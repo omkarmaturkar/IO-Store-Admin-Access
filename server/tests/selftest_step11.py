@@ -108,7 +108,7 @@ def fake(args) -> int:
             cols_app = [r[1] for r in c.execute("PRAGMA table_info(store_apps)")] if db.engine == "sqlite" else \
                 [r[0] for r in c.execute("SELECT column_name FROM information_schema.columns WHERE table_name='store_apps'")]
         check("Database version 20: each laptop keeps the person's update choices, each IO Store app where its icon "
-              "came from", db.schema_version() == SCHEMA_VERSION == 20 and "prefs_json" in cols_dev
+              "came from", db.schema_version() == SCHEMA_VERSION >= 20 and "prefs_json" in cols_dev
               and "icon_from" in cols_app, f"version {db.schema_version()}")
         d0 = laptopprefs.read(None)
         check("A laptop that sent nothing (an older agent) has the standard choices: automatic, wait on metered",

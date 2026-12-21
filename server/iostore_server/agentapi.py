@@ -175,13 +175,11 @@ class AgentAuth:
 
 
 # --------------------------------------------------------------------------- registration
-def register(db: Database, data: dict, address: str) -> dict:
-    code = _text(data, "code", 64, True)
+def laptop_fields(data: dict) -> dict:
+    """What a laptop sends to join or register, checked: name, serial, model, Windows version, agent version and the
+    public half of the agent's own key (Ed25519)."""
     name = _text(data, "name", 63, True)
     serial = _text(data, "serial", 100)
-    model = _text(data, "model", 200)
-    os_version = _text(data, "os_version", 200)
-    agent_version = _text(data, "agent_version", 40)
     public_key = _text(data, "public_key", 100, True)
     if not NAME_RE.match(name):
         raise AgentError(400, "The laptop name has characters that are not allowed.", "bad_request")
@@ -192,60 +190,80 @@ def register(db: Database, data: dict, address: str) -> dict:
         raise AgentError(400, "The public key is not a valid Ed25519 key.", "bad_request")
     if serial.lower() in ("", "to be filled by o.e.m.", "default string", "system serial number", "0"):
         serial = ""
+    return {"name": name, "serial": serial, "model": _text(data, "model", 200),
+            "os_version": _text(data, "os_version", 200), "agent_version": _text(data, "agent_version", 40),
+            "public_key": public_key}
 
-    now = now_utc()
-    how = "new"
-    old_name = None
-    with db.tx() as c:
-        if not enroll.valid(c, code):
-            raise AgentError(403, "This laptop code is not valid, used up or expired.", "bad_code")
-        row = c.execute("SELECT * FROM devices WHERE name=?", (name,)).fetchone()
-        if row and row["status"] == "active":
-            seen = parse_utc(row["last_seen_utc"] or row["registered_utc"])
-            if seen and (parse_utc(now) - seen) < timedelta(hours=REREGISTER_BLOCK_HOURS):
-                raise AgentError(409, f"A laptop named {name} is already registered and reported "
-                                 f"in the last {REREGISTER_BLOCK_HOURS} hours. If this is a reinstall, "
-                                 "remove the laptop in the admin panel first.", "already_active")
-        code_id = enroll.use(c, code)
-        if not code_id:
-            raise AgentError(403, "This laptop code is not valid, used up or expired.", "bad_code")
-        label = c.execute("SELECT label FROM enroll_codes WHERE id=?", (code_id,)).fetchone()["label"]
-        if row is None:
-            cur = c.execute(
-                "INSERT INTO devices(name, serial, model, os_version, agent_version, public_key, registered_utc, "
-                "last_ip, status) VALUES(?,?,?,?,?,?,?,?, 'active')",
-                (name, serial, model, os_version, agent_version, public_key, now, address))
-            device_id = int(cur.lastrowid)
-            person_id = None
-        elif row["serial"] and serial and row["serial"].upper() != serial.upper():
-            # a different laptop now has this name: keep the old one's history under another name
-            old_name = f"{row['name']}-old-{row['id']}"[:63]
-            c.execute("UPDATE devices SET name=?, status='retired' WHERE id=?", (old_name, row["id"]))
-            cur = c.execute(
-                "INSERT INTO devices(name, serial, model, os_version, agent_version, public_key, registered_utc, "
-                "last_ip, status) VALUES(?,?,?,?,?,?,?,?, 'active')",
-                (name, serial, model, os_version, agent_version, public_key, now, address))
-            device_id = int(cur.lastrowid)
-            person_id = None
-            how = "replaced"
-        else:
-            how = "back" if row["status"] != "active" else "again"
-            c.execute("UPDATE devices SET public_key=?, serial=?, model=?, os_version=?, agent_version=?, "
-                      "registered_utc=?, last_ip=?, status='active', baseline_json=NULL WHERE id=?",
-                      (public_key, serial or row["serial"], model, os_version, agent_version, now, address, row["id"]))
-            device_id = int(row["id"])
-            person_id = row["person_id"]
 
+def put_device(c, f: dict, address: str, now: str, recent: str = "block") -> tuple[int, int | None, str, str | None]:
+    """Adds the laptop (or takes it back) in an open transaction: (device id, person id, how, old name).
+    recent: what happens when a laptop with this name reported in the last 2 hours: block (refused), same_serial
+    (allowed only for the same laptop: a reinstall), allow (IT decided)."""
+    name = f["name"]
+    row = c.execute("SELECT * FROM devices WHERE name=?", (name,)).fetchone()
+    if row and row["status"] == "active" and recent != "allow":
+        seen = parse_utc(row["last_seen_utc"] or row["registered_utc"])
+        same = bool(row["serial"] and f["serial"] and row["serial"].upper() == f["serial"].upper())
+        if seen and (parse_utc(now) - seen) < timedelta(hours=REREGISTER_BLOCK_HOURS) and \
+                not (recent == "same_serial" and same):
+            raise AgentError(409, f"A laptop named {name} is already registered and reported "
+                             f"in the last {REREGISTER_BLOCK_HOURS} hours. If this is a reinstall, "
+                             "remove the laptop in the admin panel first.", "already_active")
+    cols = (f["name"], f["serial"], f["model"], f["os_version"], f["agent_version"], f["public_key"], now, address)
+    if row is None:
+        cur = c.execute(
+            "INSERT INTO devices(name, serial, model, os_version, agent_version, public_key, registered_utc, "
+            "last_ip, status) VALUES(?,?,?,?,?,?,?,?, 'active')", cols)
+        return int(cur.lastrowid), None, "new", None
+    if row["serial"] and f["serial"] and row["serial"].upper() != f["serial"].upper():
+        # a different laptop now has this name: keep the old one's history under another name
+        old_name = f"{row['name']}-old-{row['id']}"[:63]
+        c.execute("UPDATE devices SET name=?, status='retired' WHERE id=?", (old_name, row["id"]))
+        cur = c.execute(
+            "INSERT INTO devices(name, serial, model, os_version, agent_version, public_key, registered_utc, "
+            "last_ip, status) VALUES(?,?,?,?,?,?,?,?, 'active')", cols)
+        return int(cur.lastrowid), None, "replaced", old_name
+    how = "back" if row["status"] != "active" else "again"
+    c.execute("UPDATE devices SET public_key=?, serial=?, model=?, os_version=?, agent_version=?, "
+              "registered_utc=?, last_ip=?, status='active', baseline_json=NULL WHERE id=?",
+              (f["public_key"], f["serial"] or row["serial"], f["model"], f["os_version"], f["agent_version"], now,
+               address, row["id"]))
+    return int(row["id"]), row["person_id"], how, None
+
+
+def registered(db: Database, f: dict, address: str, device_id: int, person_id, how: str, old_name, actor: str,
+               details: dict) -> dict:
+    """Writes the activity log line of a laptop that joined, and the answer for its agent."""
+    name, model = f["name"], f["model"]
     text = {"new": f"{name} registered", "again": f"{name} registered again (new agent key)",
             "back": f"{name} registered again after it was removed",
             "replaced": f"{name} registered (a new laptop with this name; the old one is now {old_name})"}[how]
     audit.record(db, "LAPTOP_REGISTERED", text + (f" \u00b7 {model}" if model else ""),
-                 severity="info" if how == "new" else "warn", actor=f"agent ({address})",
-                 device_id=device_id, person_id=person_id,
-                 details={"code": label, "serial": serial, "address": address, "agent_version": agent_version,
-                          "how": how})
+                 severity="info" if how == "new" else "warn", actor=actor, device_id=device_id, person_id=person_id,
+                 details=dict({"serial": f["serial"], "address": address, "agent_version": f["agent_version"],
+                               "how": how}, **details))
     return {"ok": True, "device_id": device_id, "name": name, "heartbeat_seconds": HEARTBEAT_SECONDS,
             "server_time_unix": int(time.time())}
+
+
+def register(db: Database, data: dict, address: str, codes: bool = True) -> dict:
+    """Registration with a laptop code: only on the demo and on test copies (the self-tests, the PC where IO Store
+    is built). The real server takes laptops by their Windows device proof (joining.py)."""
+    if not codes:
+        raise AgentError(403, "Laptop codes are not used any more: install the current IO Store package, the laptop "
+                         "joins by itself.", "codes_off")
+    code = _text(data, "code", 64, True)
+    f = laptop_fields(data)
+    now = now_utc()
+    with db.tx() as c:
+        if not enroll.valid(c, code):
+            raise AgentError(403, "This laptop code is not valid, used up or expired.", "bad_code")
+        device_id, person_id, how, old_name = put_device(c, f, address, now)
+        code_id = enroll.use(c, code)
+        if not code_id:
+            raise AgentError(403, "This laptop code is not valid, used up or expired.", "bad_code")
+        label = c.execute("SELECT label FROM enroll_codes WHERE id=?", (code_id,)).fetchone()["label"]
+    return registered(db, f, address, device_id, person_id, how, old_name, f"agent ({address})", {"code": label})
 
 
 def remove_device(db: Database, device_id: int, actor: str) -> bool:

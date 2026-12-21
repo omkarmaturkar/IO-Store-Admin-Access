@@ -4,6 +4,8 @@ Needs an app registration in Microsoft Entra ID with these Application permissio
 (and "Grant admin consent"):
     DeviceManagementManagedDevices.Read.All   laptops in Intune
     User.Read.All                             department, job title, office
+    Device.Read.All                           laptops join by themselves: their Windows device certificate is
+                                              checked against Microsoft Entra ID (joining.py)
 
 The Directory (tenant) ID and Application (client) ID are saved as settings;
 the client secret is kept in secrets.json (never shown again, never logged).
@@ -38,7 +40,8 @@ SYNC_MINUTES = 30
 RETRY_NET_MINUTES = 5          # after a network failure the next read comes sooner
 NET_WAITS = (2, 5)             # seconds between the 3 tries of one request when the network fails
 SYNC_LOCK = threading.Lock()   # one read at a time (timer or the Sync now button)
-PERMS = {"devices": "DeviceManagementManagedDevices.Read.All", "users": "User.Read.All"}
+PERMS = {"devices": "DeviceManagementManagedDevices.Read.All", "users": "User.Read.All",
+         "entra_devices": "Device.Read.All"}
 BAD_SERIALS = {"", "0", "to be filled by o.e.m.", "default string", "system serial number", "none", "n/a"}
 USER_FIELDS = "id,displayName,userPrincipalName,department,jobTitle,officeLocation,accountEnabled"
 
@@ -288,8 +291,16 @@ def test(db: Database, cfg) -> dict:
     g.token()
     devices = g.get_all("/v1.0/deviceManagement/managedDevices?$top=1", "devices", max_pages=1)
     users = g.get_all(f"/v1.0/users?$top=1&$select={USER_FIELDS}", "users", max_pages=1)
-    return {"ok": True, "message": "Connected. Intune and Entra ID can be read." if devices or users
-            else "Connected, but Intune has no laptops yet."}
+    msg = "Connected. Intune and Entra ID can be read." if devices or users else "Connected, but Intune has no laptops yet."
+    try:                                       # laptops joining by themselves need Device.Read.All (joining.py)
+        g.get_all("/v1.0/devices?$top=1&$select=id", "entra_devices", max_pages=1)
+        joins = True
+    except GraphError:
+        joins = False
+        msg += (" Laptops can't join by themselves yet: add the permission Device.Read.All (type Application) to the "
+                "app registration and click Grant admin consent. Until then each new laptop waits for you in "
+                "Devices, Waiting to join.")
+    return {"ok": True, "message": msg, "joins": joins}
 
 
 # --------------------------------------------------------------------------- reading Intune and Entra ID

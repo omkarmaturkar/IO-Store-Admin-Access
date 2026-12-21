@@ -2,9 +2,10 @@
   IO Store laptop package: install or update. Windows PowerShell 5.1, as SYSTEM (Intune) or as administrator.
 
   Intune (Win32 app), install command:
-      powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\install.ps1 -Code <laptop code from the panel>
+      powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\install.ps1
   By hand, in PowerShell opened as administrator, in this folder:
-      powershell -ExecutionPolicy Bypass -File .\install.ps1 -Code <laptop code>
+      powershell -ExecutionPolicy Bypass -File .\install.ps1
+  No code: the laptop joins the server by itself (below, 8).
 
   What it does:
     1. Checks the package (its SHA-256) and every file in it (the fingerprint list).
@@ -15,16 +16,17 @@
     5. Sets up the "IO Store Agent" service (SYSTEM, starts automatically, restarts by itself when it fails).
     6. Sets up the watchdog task (every 5 minutes and at start-up; people may start it with "Repair").
     7. Puts IO Store in the Start menu, on the desktop and at sign-in for everyone.
-    8. Registers the laptop with the laptop code when it is not registered yet. A laptop that cannot reach
-       the server now (outside the office network) registers by itself later; the code waits for that in the
-       agent's protected folder and is deleted after registration. An update keeps the registration.
+    8. Joins the laptop to the server when it has not joined yet: the agent signs the server's challenge with
+       the laptop's Windows device certificate (Microsoft Entra ID), the server checks it with Microsoft, and the
+       laptop joins at once. A laptop that can't prove it waits in the panel (Devices, Waiting to join) until IT
+       allows it. A laptop that cannot reach the server now (outside the office network) joins by itself later.
+       An update keeps the registration.
     9. Starts the service and checks that the agent answers.
 
   Exit code 0: installed or updated. 1: not done (an update that fails goes back to the version before).
   Log: C:\ProgramData\IOStore\Package\install.log
 #>
 param(
-    [string]$Code = '',
     [string]$Server = ''
 )
 
@@ -32,7 +34,6 @@ param(
 if ([Environment]::Is64BitOperatingSystem -and -not [Environment]::Is64BitProcess) {
     $ps64 = Join-Path $env:SystemRoot 'Sysnative\WindowsPowerShell\v1.0\powershell.exe'
     $again = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $PSCommandPath)
-    if ($Code) { $again += @('-Code', $Code) }
     if ($Server) { $again += @('-Server', $Server) }
     & $ps64 @again
     exit $LASTEXITCODE
@@ -40,7 +41,6 @@ if ([Environment]::Is64BitOperatingSystem -and -not [Environment]::Is64BitProces
 
 $ErrorActionPreference = 'Stop'
 $Here = Split-Path -Parent $PSCommandPath
-if (-not $Code -and $env:IOSTORE_CODE) { $Code = $env:IOSTORE_CODE }
 
 $principal = New-Object Security.Principal.WindowsPrincipal([Security.Principal.WindowsIdentity]::GetCurrent())
 if (-not $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
@@ -144,13 +144,9 @@ try {
         } catch { $registered = $false }
     }
     if (-not $registered) {
-        if ($Code) {
-            # the agent registers with it as soon as it reaches the server, then deletes it (never logged)
-            Write-IOJson (Join-Path $IOS.DataDir 'enroll.json') ([ordered]@{ server = $Server; code = $Code.Trim() })
-            Write-IOLog 'Laptop code handed to the agent for registration' 'OK'
-        } else {
-            Write-IOLog 'This laptop is not registered and no laptop code was given (-Code): the agent waits for one' 'WARN'
-        }
+        # the agent joins this server as soon as it reaches it (its Windows device proof, or IT allows it)
+        Write-IOJson (Join-Path $IOS.DataDir 'enroll.json') ([ordered]@{ server = $Server })
+        Write-IOLog ('The agent joins {0} by itself (Windows device proof)' -f $Server) 'OK'
     }
 
     Set-IOTask $keepWatchdog
@@ -167,8 +163,12 @@ try {
     if (-not $registered) {
         $end = (Get-Date).AddSeconds(45)
         while ((Get-Date) -lt $end -and -not (Test-Path -LiteralPath $agentJson)) { Start-Sleep -Seconds 3 }
-        if (Test-Path -LiteralPath $agentJson) { Write-IOLog 'Registered with the server' 'OK' }
-        elseif ($Code) { Write-IOLog 'Not registered yet (the server is not reachable now?): the agent keeps trying by itself' 'WARN' }
+        if (Test-Path -LiteralPath $agentJson) { Write-IOLog 'Joined the server' 'OK' }
+        else {
+            $j = Join-Path $IOS.DataDir 'join.json'
+            if (Test-Path -LiteralPath $j) { Write-IOLog 'Waiting for IT to allow this laptop (admin panel: Devices, Waiting to join)' 'WARN' }
+            else { Write-IOLog 'Not joined yet (the server is not reachable now?): the agent keeps trying by itself' 'WARN' }
+        }
     }
 
     # ------------------------------------------------------------ tidy up

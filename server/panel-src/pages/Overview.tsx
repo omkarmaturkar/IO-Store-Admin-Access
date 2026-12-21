@@ -27,6 +27,7 @@ interface OverviewData {
   intune: IntuneState;
   agent_versions: { version: string; count: number }[];
   recent?: EventRow[];
+  waiting_join?: number;
 }
 interface AlertBrief { title: string; device_name?: string | null; person_name?: string | null; last_utc: string }
 interface Running { person?: { id?: number; name?: string } | null; device?: { id: number; name: string } | null; minutes_left: number }
@@ -221,7 +222,8 @@ export function OverviewPage() {
   let needL: ReactNode = null, needR: ReactNode = null;
   if (needs) {
     const { waiting, running, alerts, alertCount } = needs;
-    if (!waiting.length && !running.length && !alerts.length) {
+    const joinN = (data && data.waiting_join) || 0;
+    if (!waiting.length && !running.length && !alerts.length && !joinN) {
       needL = (
         <section className="card allclear" aria-label="Needs your action"><span className="okmark"><Icon name="check" size={18} /></span>
           <span><b>Nothing needs you right now</b><span className="small" style={{ display: "block" }}>
@@ -231,7 +233,13 @@ export function OverviewPage() {
       needL = (
         <section className="card box needcard" aria-label="Waiting for you">
           <CardHead icon="inbox" title="Waiting for you" count={waiting.length} link={<a href="#/approvals" className="small">Open Approvals</a>} />
-          {!waiting.length ? <p className="sub">Nothing is waiting.</p> : null}
+          {joinN ? (
+            <div className="countlist"><a className="countrow" href="#/devices"><span className="rowtext">
+              <b style={{ fontWeight: 500, display: "block" }}>{joinN === 1 ? "1 laptop waits to join" : joinN + " laptops wait to join"}</b>
+              <span className="small">It could not prove it is an Info Origin laptop. Allow or refuse it in Devices.</span></span>
+              <span className="small nw">Devices</span></a></div>
+          ) : null}
+          {!waiting.length && !joinN ? <p className="sub">Nothing is waiting.</p> : null}
           {waiting.slice(0, 5).map((r) => <NeedRow key={r.id} r={r} canAct={canAct} onDone={onDone} onDenyForm={onDenyForm} />)}
           {waiting.length > 5 ? <a href="#/approvals" className="small">{"See all " + waiting.length}</a> : null}
         </section>

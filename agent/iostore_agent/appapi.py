@@ -94,6 +94,9 @@ TITLE_NET = {"office": "Not connected to the office network", "offline": "No net
 DEFAULT_OFFICE = ("You are not connected to the office network. If you are working from home or outside the "
                   "office, connect to the company VPN, then press Try again.")
 TEXT_NOT_REGISTERED = "This laptop is not connected to IT yet. Please tell IT."
+TEXT_JOIN_WAITING = ("This laptop is waiting for IT to allow it. It connects by itself within a few minutes after IT "
+                     "does; there is nothing to do here.")
+TEXT_JOIN_REFUSED = "IT has not allowed this laptop to use the IO Store. Please tell IT if you need it."
 TEXT_REFUSED = "The IO Store server does not accept this laptop at the moment. Please tell IT."
 TEXT_SERVER = "The IO Store server had a problem. Try again in a few minutes."
 TEXT_INTERNAL = "Something went wrong in the IO Store service on this laptop. Try again; if it keeps happening, tell IT."
@@ -301,7 +304,7 @@ class AppApi:
             return {"ok": False, "error": net.get("text") or TEXT_OFFLINE, "code": "offline",
                     "net": net.get("state")}
         if exc.code == "not_registered":
-            return {"ok": False, "error": TEXT_NOT_REGISTERED, "code": "not_registered"}
+            return {"ok": False, "error": self._not_joined_text(), "code": "not_registered"}
         if exc.code in ("removed", "unknown_device", "bad_signature", "clock"):
             return {"ok": False, "error": TEXT_REFUSED, "code": "refused"}
         if exc.status == 429:
@@ -312,10 +315,18 @@ class AppApi:
         return {"ok": False, "error": str(exc.message)[:300], "code": str(exc.code)[:40]}
 
     # ------------------------------------------------------------------ helpers
+    def _not_joined_text(self) -> str:
+        """Why this laptop is not connected yet: waiting for IT, refused by IT, or not set up."""
+        try:
+            state = (self.agent.files.read_join() or {}).get("state")
+        except Exception:  # noqa: BLE001
+            state = None
+        return {"waiting": TEXT_JOIN_WAITING, "refused": TEXT_JOIN_REFUSED}.get(state or "", TEXT_NOT_REGISTERED)
+
     def _client(self):
         client = self.agent.client
         if client is None:
-            raise AppError(TEXT_NOT_REGISTERED, "not_registered")
+            raise AppError(self._not_joined_text(), "not_registered")
         return client
 
     @staticmethod

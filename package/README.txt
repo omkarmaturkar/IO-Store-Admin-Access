@@ -13,16 +13,19 @@ Files
   IOStore-<version>.zip.sha256  its fingerprint (install.ps1 checks it)
 
 Intune (Win32 app), made from this folder with Microsoft's IntuneWinAppUtil.exe, setup file install.ps1:
-  Install command    powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\install.ps1 -Code <laptop code>
+  Install command    powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\install.ps1
   Uninstall command  powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\uninstall.ps1
   Install behavior   System
   Device restart     No specific action
   Return codes       0 success, 1 failed
   Detection rule     custom script: detect.ps1 (32-bit: No, signature check: No)
-  The laptop code: Settings > Laptop codes in the admin panel (one code for many laptops, with an end date).
+  No code: each laptop joins the server by itself. Its agent signs the server's challenge with the laptop's
+  Windows device certificate (Microsoft Entra ID); the server checks it with Microsoft (Device.Read.All) and
+  the laptop joins at once. A laptop that can't prove it (not joined to Entra ID, not in Intune) waits in the
+  admin panel, Devices, Waiting to join, until IT allows it. Nothing expires.
 
 By hand (PowerShell opened as administrator, in this folder):
-  powershell -ExecutionPolicy Bypass -File .\install.ps1 -Code <laptop code>
+  powershell -ExecutionPolicy Bypass -File .\install.ps1
   powershell -ExecutionPolicy Bypass -File .\uninstall.ps1
 
 On the laptop after install

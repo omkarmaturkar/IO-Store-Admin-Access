@@ -251,6 +251,11 @@ OVERVIEW_PROBLEMS = 6     # laptops listed under "Need a look" (the page links t
 OVERVIEW_RECENT = 30      # events sent; the page shows as many as fit beside the other cards
 
 
+def _waiting_join(db: Database) -> int:
+    from . import joining
+    return joining.waiting_count(db)
+
+
 def overview(db: Database, graph_settings: dict | None = None) -> dict:
     s = people.summary(db)
     with db.conn() as c:
@@ -272,4 +277,5 @@ def overview(db: Database, graph_settings: dict | None = None) -> dict:
                    "next_try_utc": g.get("next_try_utc"),
                    "sync_minutes": g.get("sync_minutes")},
         "recent": audit.list_events(db, limit=OVERVIEW_RECENT, laptops_only=True),
+        "waiting_join": _waiting_join(db),               # laptops waiting for IT to allow them (Devices)
     }

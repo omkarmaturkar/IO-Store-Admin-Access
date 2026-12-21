@@ -18,7 +18,6 @@ const SETTINGS_SECTIONS: { key: string; label: string; owner?: boolean; approver
   { key: "otherapps", label: "Installed apps", owner: true },
   { key: "updates", label: "App updates", owner: true },
   { key: "accounts", label: "IT accounts", owner: true },
-  { key: "codes", label: "Laptop codes", owner: true },
   { key: "backups", label: "Backups", owner: true },
   { key: "security", label: "Security", approver: true },
   { key: "account", label: "My account" },
@@ -110,7 +109,9 @@ function Microsoft({ s, reload }: { s: Settings; reload(): void }) {
           <li>{"entra.microsoft.com \u2192 App registrations \u2192 New registration. Name: IO Store Admin Access. " +
             "Accounts in this organizational directory only. Redirect URI: Web, " + ms.redirect_uri + ". Register."}</li>
           <li>{"API permissions \u2192 Add a permission \u2192 Microsoft Graph \u2192 Application permissions: " +
-            "DeviceManagementManagedDevices.Read.All and User.Read.All. Then Grant admin consent."}</li>
+            "DeviceManagementManagedDevices.Read.All, User.Read.All and Device.Read.All (with it, new laptops join " +
+            "by themselves: the IO Store checks each laptop's Windows device certificate with Microsoft). Then " +
+            "Grant admin consent."}</li>
           <li>{"App roles \u2192 Create app role. Display name: IO Admin panel access. Allowed member types: " +
             "Users/Groups. Value: " + ms.access_role + ". Apply."}</li>
           <li>{"Certificates & secrets \u2192 New client secret (24 months). Copy the Value at once."}</li>
@@ -341,63 +342,6 @@ function MailAlerts({ s, reload }: { s: Settings; reload(): void }) {
       )}
     </Card>
   );
-}
-
-// ---------------- Laptop codes
-interface Code { id: number; label?: string; created_utc: string; by?: string; expires_utc: string; uses_left: number; state: string }
-function Codes() {
-  const alive = useAlive();
-  const [v, set] = useFields({ label: "", uses: "200", days: "30" });
-  const [made, setMade] = useState<{ code: string; label?: string; uses_left: number; expires_utc: string } | null>(null);
-  const [codes, setCodes] = useState<Code[] | null>(null);
-  const loadCodes = () => api<{ codes: Code[] }>("GET", "/api/admin/enroll-codes").then((d) => { if (alive.current) setCodes(d.codes); }).catch(failed);
-  useEffect(() => { loadCodes(); /* eslint-disable-next-line react-hooks/exhaustive-deps */ }, []);
-  return <>
-    <Card title="Laptop codes" intro={"The agent needs a laptop code once, to register the laptop with this server. " +
-      "Put the code in the Intune package. A code is shown only once, right after it is made; only a fingerprint is kept."}>
-      <SaveForm run={() => api<{ code: string; label?: string; uses_left: number; expires_utc: string }>("POST", "/api/admin/enroll-codes",
-        { label: v.label.trim(), uses: +v.uses, days: +v.days }).then((c) => { set({ label: "" }); setMade(c); loadCodes(); })}>{(saving) => <>
-        <div className="formgrid three">
-          <Field label="What it is for"><Txt value={v.label} onChange={(x) => set({ label: x })} placeholder="Intune package, Dec 2026" /></Field>
-          <Field label="How many laptops can use it"><input className="in" type="number" min="1" max="5000" value={v.uses}
-            onChange={(e) => set({ uses: (e.currentTarget as HTMLInputElement).value })} /></Field>
-          <Field label="Valid for (days)"><input className="in" type="number" min="1" max="365" value={v.days}
-            onChange={(e) => set({ days: (e.currentTarget as HTMLInputElement).value })} /></Field>
-        </div>
-        <Buttons><button type="submit" className="btn primary" disabled={saving}>Make a code</button></Buttons>
-      </>}</SaveForm>
-      <div>{made ? (
-        <div className="pass" style={{ padding: "20px", display: "flex", flexWrap: "wrap", alignItems: "center", gap: "16px" }}>
-          <div style={{ flex: "1", minWidth: "260px", display: "flex", flexDirection: "column", gap: "4px" }}>
-            <span className="small">{"New laptop code" + (made.label ? " (" + made.label + ")" : "") + ". Copy it now: it is not shown again."}</span>
-            <span className="code" style={{ userSelect: "all" }}>{made.code}</span>
-            <span className="small">{plural(made.uses_left, "laptop") + " can use it, until " + when(made.expires_utc)}</span>
-          </div>
-          <CopyButton value={made.code} />
-        </div>
-      ) : null}</div>
-    </Card>
-    <Card title="Codes made">
-      <div className="tablebox flat">{!codes ? null : !codes.length ? <div className="empty">No laptop codes yet</div> : (
-        <table className="t">
-          <thead><tr><th scope="col">What it is for</th><th scope="col">Made</th><th scope="col">Valid until</th>
-            <th scope="col" className="num">Laptops left</th><th scope="col">State</th><th scope="col"><span className="sr">Stop</span></th></tr></thead>
-          <tbody>{codes.map((c) => (
-            <tr key={c.id}>
-              <th scope="row">{c.label || <span className="muted">No label</span>}</th>
-              <td>{when(c.created_utc) + (c.by ? " by " + c.by : "")}</td>
-              <td>{when(c.expires_utc)}</td>
-              <td className="num">{c.uses_left}</td>
-              <td>{c.state === "active" ? <span className="dot">Can be used</span> : <span className="dot off">{c.state === "expired" ? "Expired or stopped" : "Used up"}</span>}</td>
-              <td className="num">{c.state === "active" ? <ActButton className="btn danger" label="Stop this code"
-                confirm="Stop this code? Laptops that already registered keep working. New laptops cannot use it."
-                run={() => api("POST", "/api/admin/enroll-codes/" + c.id + "/revoke").then(() => { toast("Code stopped"); loadCodes(); })} /> : null}</td>
-            </tr>
-          ))}</tbody>
-        </table>
-      )}</div>
-    </Card>
-  </>;
 }
 
 // ---------------- Backups
@@ -681,7 +625,6 @@ export function SettingsPage({ section }: { section: string }) {
 
   let content: ReactNode;
   if (needsSettings && !s) content = <div className="empty">Loading...</div>;
-  else if (cur.key === "codes") content = <Codes />;
   else if (cur.key === "account") content = <MyAccount />;
   else if (cur.key === "security") content = <Security s={s} owner={owner} />;
   else if (s) {
