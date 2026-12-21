@@ -21,6 +21,10 @@ Checked:
  - The panel's laptop page is in tabs (Overview, IO Store apps, Installed apps, Updates, Admin rights, Activity), so
    nothing is a long scroll away; installed apps by kind (for everyone, Microsoft Store, own profile), 20 at a time.
  - An app's page in the IO Store app: your 3 newest requests under both columns, the rest behind Show all.
+ - rc.34: every IO Store app gets its own icon by itself: also a picture from before rc.30 (SQL Server Management
+   Studio kept Microsoft's logo), also one the form had marked as IT's by mistake; Check brings the app's own icon
+   of an app package (Claude) or an app in a person's own profile, and else the one another laptop sent. Before
+   anyone has an app, its logo comes from the Microsoft Store (by its name and publisher), not its first letter.
  - rc.33: Back on pages opened from another page; Refresh on every page, also on smaller screens.
  - rc.32: the panel's messages show inside an open dialog; Give admin time says when the person is you; no empty side
    next to a long list (Suggest an app, Approvals, every two-column page); the store's rows of apps fill the width.
@@ -230,6 +234,180 @@ def fake(args) -> int:
               now[a1] == (own1, "laptop") and now[a2] == (own2, "laptop") and logged >= 2, f"{changed}")
         check("A file IT chose is never replaced", now[a3] == (logo, "it"))
         check("Run again: nothing changes (it is the app's own icon now)", store.better_icons(db) == [])
+
+        # ------------------------------------------------------------ rc.34: every app gets its own icon by itself
+        ms = store.save_icon(db, png((0, 164, 239), 256), "self-test")["sha256"]        # one app's company logo
+        own4 = store.save_icon(db, png((104, 33, 122)), "self-test")["sha256"]
+        big5 = store.save_icon(db, png((20, 120, 90), 256), "self-test")["sha256"]      # the app's own, 256 x 256
+        own5 = store.save_icon(db, png((20, 120, 90)), "self-test")["sha256"]           # the same, 64 x 64
+        old6 = store.save_icon(db, png((250, 120, 10), 256), "self-test")["sha256"]     # from before (marked IT's)
+        own6 = store.save_icon(db, png((90, 90, 200)), "self-test")["sha256"]
+        mine7 = store.save_icon(db, png((5, 5, 5), 256), "self-test")["sha256"]         # IT's own file, after rc.30
+        own7 = store.save_icon(db, png((200, 200, 200)), "self-test")["sha256"]
+        a4 = add(f"St11 Ssms {TAG}", ms, "it")
+        a5 = add(f"St11 Sharp {TAG}", big5, "it")
+        a6 = add(f"St11 Marked {TAG}", old6, "it")
+        a7 = add(f"St11 Chosen {TAG}", mine7, "it")
+        with db.tx() as c:
+            c.execute("UPDATE store_apps SET icon_from=NULL WHERE id IN (?,?)", (a4, a5))   # made before rc.30
+            c.execute("UPDATE store_icons SET uploaded_utc='2000-01-01T00:00:00Z' WHERE sha256=?", (old6,))
+            for nk, sha in ((f"st11 ssms {TAG}", own4), (f"st11 sharp {TAG}", own5), (f"st11 marked {TAG}", own6),
+                            (f"st11 chosen {TAG}", own7)):
+                c.execute("INSERT INTO app_icons(nkey, sha256, found_utc, device_id) VALUES(?,?,?,?)",
+                          (nk.lower(), sha, now_utc(), dev_id))
+        db.set_setting(store.ICON_MARKS_FIXED, "", "self-test")
+        fixed = store.repair_icon_marks(db)
+        again = store.repair_icon_marks(db)
+        store.better_icons(db)
+        with db.conn() as c:
+            now2 = {r["id"]: (r["icon_sha256"], r["icon_from"]) for r in c.execute(
+                "SELECT id, icon_sha256, icon_from FROM store_apps WHERE id IN (?,?,?,?)", (a4, a5, a6, a7))}
+        check("A picture from before rc.30 that only one app has (Microsoft's logo on SQL Server Management Studio) is "
+              "replaced by the app's own icon from the laptops (before: only a logo several apps shared)",
+              now2[a4] == (own4, "laptop"), str(now2.get(a4)))
+        check("A picture from before rc.30 that is already the app's own icon (bigger) stays, and is marked as its own",
+              now2[a5] == (big5, "laptop"), str(now2.get(a5)))
+        check("A picture the form marked as IT's by mistake (it was there before rc.30) gets the app's own icon; one "
+              "IT chose since stays; the repair runs once",
+              fixed >= 1 and again == 0 and now2[a6] == (own6, "laptop") and now2[a7] == (mine7, "it"),
+              f"{fixed} {again} {now2.get(a6)} {now2.get(a7)}")
+        check("An app's icon is also looked for by its name without the company in front (Windows lists Microsoft SQL "
+              "Server Management Studio 22 as SQL Server Management Studio 22)",
+              "SQL Server Management Studio 22" in store._icon_names({"name": "Microsoft SQL Server Management Studio 22",
+                                                                       "publisher": "Microsoft Corporation",
+                                                                       "detect_names": ""}))
+        a8 = add(f"St11 Fresh {TAG}", "", None)
+        with db.tx() as c:
+            c.execute("INSERT INTO app_icons(nkey, sha256, found_utc, device_id) VALUES(?,?,?,?)",
+                      (f"st11 claude {TAG}".lower(), own4, now_utc(), dev_id))
+        upd = store.update_app(db, a8, dict(store.get_app(db, a8), detect_names=f"St11 Claude {TAG}",
+                                            icon_sha256="", icon_from=""), "self-test")
+        check("An app saved without an icon gets its own icon at once when a laptop has the app (not 10 minutes later)",
+              upd.get("icon_sha256") == own4, str(upd.get("icon_sha256"))[:12])
+        from iostore_server import approvals, storelogo
+        jid = approvals.start_winget_check(db, "Contoso.St11Claude", dev_id, "self-test")["job_id"]
+        with db.conn() as c:
+            dev_row = dict(c.execute("SELECT * FROM devices WHERE id=?", (dev_id,)).fetchone())
+        approvals.job_result(db, dev_row, jid, {"ok": True, "message": "found", "details": {
+            "found": True, "name": f"St11 Claude {TAG}", "publisher": "Contoso", "installed_name": f"St11 Claude {TAG}"}})
+        storelogo.forget()
+        with mock.patch.object(storelogo, "_get", side_effect=OSError("offline")):     # not in the Microsoft Store
+            jl = (approvals.job_for_it(db, jid)["job"].get("logo") or {})
+        check("Check: when the laptop sent no icon (an app package like Claude, read by an older agent), the panel gets "
+              "the app's own icon another laptop sent",
+              jl.get("mime") == "image/png" and jl.get("b64") and "website" not in jl.get("from", ""), str(jl.get("from")))
+        try:
+            import base64 as b64m
+            import types
+            from iostore_agent import work as agent_work
+            wk = agent_work.Work.__new__(agent_work.Work)
+            asked = []
+            wk.machine = {"m64:other": {"name": "Other"}}
+            wk.x = types.SimpleNamespace(installed_icon=lambda k: asked.append(k) or (png((1, 2, 3), 256) if "pkg" in k or
+                                                                                      k.startswith("store:") else None),
+                                         website_logo=lambda urls: None)
+            wk.icon_candidates = lambda: {"claude": ("Claude", "store:claude_pzs8sxrjxfjjc"),
+                                          "postman": ("Postman", "u:s-1-12-1-1:postman")}
+            lg = wk._check_logo({"installed_name": "Claude", "name": "Claude"}) or {}
+            asked2 = list(asked)
+            wk._check_logo({"installed_name": "Postman", "name": "Postman"})
+            check("Agent: Check reads the icon of an app package (Claude) and of an app in a person's own profile, not "
+                  "only programs for everyone",
+                  lg.get("from") == "the app installed on this laptop" and b64m.b64decode(lg.get("b64", "")) and
+                  asked2 == ["store:claude_pzs8sxrjxfjjc"] and asked[-1] == "u:s-1-12-1-1:postman", str(asked))
+        except Exception as exc:  # noqa: BLE001
+            check("Agent: Check reads the icon of an app package (Claude) and of an app in a person's own profile, not "
+                  "only programs for everyone", False, f"{type(exc).__name__}: {exc}")
+        # ------------------------------------------------------------ rc.34: the Microsoft Store's logo (pretend internet)
+        asked: list = []
+        found = {"Payload": {"SearchResults": [
+            {"ProductId": "9P6K58THS811", "Title": f"St11 Claude {TAG}", "PublisherName": "Anthropic, PBC",
+             "Images": [{"ImageType": "logo", "Url": "https://store-images.s-microsoft.com/image/apps.1.claude"}]},
+            {"ProductId": "9NOTTHEAPP01", "Title": f"St11 Claude {TAG} Chat Helper", "PublisherName": "Someone Else",
+             "Images": [{"ImageType": "logo", "Url": "https://store-images.s-microsoft.com/image/apps.2.other"}]},
+            {"ProductId": "XPZOOM000001", "Title": f"St11 Zoom {TAG} - Meetings", "PublisherName":
+             "Zoom Video Communications, Inc.", "Images": [{"ImageType": "logo", "Url":
+                                                             "https://images-eds-ssl.xboxlive.com/image?url=z&format=source"}]},
+            {"ProductId": "9SMALL000001", "Title": f"St11 Small {TAG}", "PublisherName": "Contoso Ltd",
+             "Images": [{"ImageType": "logo", "Url": "https://store-images.s-microsoft.com/image/apps.3.small"}]},
+            {"ProductId": "9BIG00000001", "Title": f"St11 Big {TAG}", "PublisherName": "Contoso",
+             "Images": [{"ImageType": "logo", "Url": "https://store-images.s-microsoft.com/image/apps.4.big"}]},
+            {"ProductId": "9EVIL0000001", "Title": f"St11 Evil {TAG}", "PublisherName": "Contoso",
+             "Images": [{"ImageType": "logo", "Url": "https://evil.example.invalid/logo.png"}]}]}}
+
+        def internet(url, limit, accept):
+            asked.append(url)
+            if url.startswith(storelogo.SEARCH_URL):
+                return json.dumps(found).encode(), "application/json"
+            if "apps.1.claude" in url:
+                return png((217, 119, 87), 256), "image/png"
+            if "apps.3.small" in url or "apps.4.big" in url:
+                return png((10, 200, 120), 256), "image/png"
+            if "xboxlive" in url and "w=256" in url and "format=png" in url:
+                return png((45, 140, 255), 256), "image/png"
+            raise OSError("no such picture")
+        storelogo.forget()
+        cl = storelogo.find(f"St11 Claude {TAG}", "Anthropic PBC", internet)
+        zm = storelogo.find(f"St11 Zoom {TAG}", "Zoom Communications, Inc.", internet)
+        no1 = storelogo.find(f"St11 Claude {TAG}", "OpenAI", internet)
+        no2 = storelogo.find(f"St11 Evil {TAG}", "Contoso", internet)
+        check("The Microsoft Store's logo: found by the app's name and publisher (Anthropic, PBC is Anthropic PBC; a "
+              "subtitle after a dash is fine); another publisher or a similar name is never taken; only Microsoft's "
+              "picture servers; a 256 x 256 copy is asked for first",
+              cl.get("mime") == "image/png" and "Microsoft Store" in cl.get("from", "") and zm.get("data")
+              and any("format=png" in u and "w=256" in u for u in asked) and not no1.get("data") and not no2.get("data")
+              and not any("evil.example" in u for u in asked),
+              f"{cl.get('from')} | {zm.get('none')} | {no1.get('none')} | {no2.get('none')}")
+        tiny = store.save_icon(db, png((1, 1, 1)), "agent on a laptop")["sha256"]              # 64 x 64 own icon
+        sharp = store.save_icon(db, png((2, 2, 2), 256), "self-test")["sha256"]                # 256 x 256 own icon
+
+        def add2(name: str, publisher: str, icon: str, src) -> int:
+            a = store.create_app(db, {"name": name, "publisher": publisher, "category": "Other", "source": "winget",
+                                      "winget_id": "Contoso.St11L" + re.sub(r"\W", "", name)[-12:], "icon_sha256": icon,
+                                      "icon_from": src, "needs_approval": False}, "self-test")
+            made_apps.append(a["id"])
+            return a["id"]
+        b1 = add2(f"St11 Claude {TAG}", "Anthropic, PBC", "", None)
+        b2 = add2(f"St11 Zoom {TAG}", "Zoom Communications, Inc.", mine, "it")
+        b3 = add2(f"St11 Small {TAG}", "Contoso", tiny, "laptop")
+        b4 = add2(f"St11 Big {TAG}", "Contoso", sharp, "laptop")
+        storelogo.forget()
+        got_logos = store.store_logos(db, [b1, b2, b3, b4], fetch=internet, wait=True)
+        with db.conn() as c:
+            now3 = {r["id"]: r["icon_from"] for r in c.execute(
+                "SELECT id, icon_from FROM store_apps WHERE id IN (?,?,?,?)", (b1, b2, b3, b4))}
+            logged3 = c.execute("SELECT COUNT(*) FROM events WHERE type='STORE_APP_ICON' AND summary LIKE ?",
+                                (f"%{TAG}: its logo from the Microsoft Store%",)).fetchone()[0]
+        check("Before anyone has it, an app with no icon gets its Microsoft Store logo (not its first letter); a small "
+              "64 x 64 icon gives way to it; a file IT chose and a sharp own icon stay; the activity log says so",
+              now3 == {b1: "store", b2: "it", b3: "store", b4: "laptop"} and logged3 == 2, f"{now3} {got_logos}")
+        check("The laptops' small icon never replaces the Microsoft Store's logo", store.better_icons(db) == [] or
+              all(n not in store.better_icons(db) for n in (f"St11 Claude {TAG}", f"St11 Small {TAG}")))
+        jid2 = approvals.start_winget_check(db, "Anthropic.St11Claude", dev_id, "self-test")["job_id"]
+        approvals.job_result(db, dev_row, jid2, {"ok": True, "message": "found", "details": {
+            "found": True, "name": f"St11 Claude {TAG}", "publisher": "Anthropic, PBC"}})
+        storelogo.forget()
+        with mock.patch.object(storelogo, "_get", side_effect=internet):
+            jl2 = (approvals.job_for_it(db, jid2)["job"].get("logo") or {})
+            n_asked = len(asked)
+            approvals.job_for_it(db, jid2)
+        check("Check: an app that is on no laptop gets its Microsoft Store logo in the form (Claude), worked out once "
+              "per check (the panel asks every 2 seconds)",
+              "Microsoft Store" in jl2.get("from", "") and jl2.get("b64") and len(asked) == n_asked, str(jl2.get("from")))
+        app_src = (Path(__file__).resolve().parent.parent / "iostore_server" / "app.py").read_text(encoding="utf-8")
+        check("The Microsoft Store is asked by the real server only (after IT saves an app, and every 10 minutes), never "
+              "by the demo or a test copy",
+              "store_logos_here(self.db, self.cfg)" in app_src and app_src.count("store.store_logos_later(db, app[\"id\"])") == 2
+              and '"TEST-COPY.txt"' in app_src)
+        form = (Path(__file__).resolve().parent.parent / "panel-src" / "pages" / "StoreForm.tsx")
+        ftxt2 = form.read_text(encoding="utf-8") if form.exists() else ""
+        css = Path(__file__).resolve().parent.parent / "iostore_server" / "web" / "assets" / "app.css"
+        ctxt = css.read_text(encoding="utf-8") if css.exists() else ""
+        check("The panel: Check's own icon replaces any picture but a file IT chose; saving keeps 'not known' (no "
+              "longer marks it IT's); long values (the winget ID, a website) wrap in Check's answer",
+              not form.exists() or ('now.iconFrom !== "it" && now.iconFrom !== "laptop"' in ftxt2
+                                    and 'icon_from: s.iconSha ? s.iconFrom : ""' in ftxt2 and "A picture from before" in ftxt2
+                                    and ".fact>*{min-width:0;overflow-wrap:anywhere}" in ctxt))
         form = (Path(__file__).resolve().parent.parent / "panel-src" / "pages" / "StoreForm.tsx")
         ftxt = form.read_text(encoding="utf-8") if form.exists() else ""
         check("The panel's form says when the icon came from a website (and that its own icon replaces it), and sends "

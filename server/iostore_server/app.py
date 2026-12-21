@@ -195,6 +195,19 @@ def text_field(data: dict, name: str, max_len: int = 500) -> str:
     return value
 
 
+def store_logos_here(db: Database, cfg) -> bool:
+    """The Microsoft Store's logos are looked for by the real server only: not by the demo, not by a test copy (their
+    apps keep the pictures the self-tests expect; nothing goes to the internet from them)."""
+    try:
+        if (Path(cfg.data_dir) / "TEST-COPY.txt").exists():
+            return False
+        with db.conn() as c:
+            row = c.execute("SELECT value FROM meta WHERE key='demo'").fetchone()
+        return not (row and row["value"] == "1")
+    except Exception:  # noqa: BLE001
+        return False
+
+
 class Housekeeping(threading.Thread):
     """Every minute: jobs for laptops that waited too long. Every 10 minutes: ended sign-ins, old report IDs."""
 
@@ -206,6 +219,12 @@ class Housekeeping(threading.Thread):
     def stop(self):
         self._stop_event.set()
 
+    def _store_logos(self):
+        try:
+            store.store_logos(self.db)
+        except Exception:  # noqa: BLE001 - asked again in 10 minutes
+            log.exception("The Microsoft Store's logos were not looked for now")
+
     def run(self):
         rounds = 0
         while not self._stop_event.wait(60):
@@ -215,11 +234,15 @@ class Housekeeping(threading.Thread):
                 approvals.expire_waiting(self.db)
                 adminwatch.check(self.db, self.cfg)  # silent laptops, end not confirmed, what admin time left
                 if rounds == 1:
+                    store.repair_icon_marks(self.db)     # rc.34: pictures from before rc.30 get the app's own icon
                     store.fill_product_names(self.db, self.cfg)
                     store.recheck_auto_detect(self.db)   # names found under older, wider rules are checked again
                 if rounds % 10 == 1:
                     store.auto_detect(self.db)       # new laptops report new apps: find names still missing
                     store.better_icons(self.db)      # a website's or company's logo -> the app's own icon (rc.30)
+                    # the Microsoft Store's logo for apps no laptop has yet (rc.34; internet, in its own thread)
+                    if store_logos_here(self.db, self.cfg):
+                        threading.Thread(target=self._store_logos, name="store-logos", daemon=True).start()
                 if rounds % 10 == 0:
                     security.remove_old_sessions(self.db, self.cfg)
                     agentapi.clean_old_ids(self.db)
@@ -601,13 +624,18 @@ def create_app(cfg, db: Database | None = None, start_workers: bool = True) -> S
     async def api_store_create(request: Request):
         s = await need(request, roles=("owner",), csrf=True)
         data = await read_json(request)
-        return JSONResponse({"ok": True, "app": await in_thread(store.create_app, db, data, actor_of(s))})
+        app = await in_thread(store.create_app, db, data, actor_of(s))
+        if await in_thread(store_logos_here, db, cfg):
+            store.store_logos_later(db, app["id"])     # the Microsoft Store's logo, in the background
+        return JSONResponse({"ok": True, "app": app})
 
     async def api_store_change(request: Request):
         s = await need(request, roles=("owner",), csrf=True)
         data = await read_json(request)
-        return JSONResponse({"ok": True, "app": await in_thread(store.update_app, db, request.path_params["aid"], data,
-                                                                actor_of(s))})
+        app = await in_thread(store.update_app, db, request.path_params["aid"], data, actor_of(s))
+        if await in_thread(store_logos_here, db, cfg):
+            store.store_logos_later(db, app["id"])     # the Microsoft Store's logo, in the background
+        return JSONResponse({"ok": True, "app": app})
 
     async def api_store_upload(request: Request):
         s = await need(request, roles=("owner",), csrf=True)

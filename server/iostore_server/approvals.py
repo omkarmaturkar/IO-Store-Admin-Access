@@ -1148,13 +1148,20 @@ def job_for_it(db: Database, jid) -> dict:
     if j is None:
         raise RequestError("This job does not exist.", 404)
     from .people import _online
+    details = _json(j["details"])
+    logo = None
+    if j["kind"] == "winget_check":
+        # the installed app's own icon on that laptop; else the Microsoft Store's logo; else the own icon another
+        # laptop sent; else the app's website's picture (store.check_logo_best)
+        logo = store.check_logo_best(db, j["id"], details) if j["status"] == "done" else store.check_logo(j["id"])
     return {"ok": True, "job": {"id": j["id"], "kind": j["kind"], "status": j["status"], "result": j["result"],
                                 "device": {"id": j["device_id"], "name": j["device_name"],
                                            "online": _online(j["last_seen_utc"])},
                                 "created_utc": j["created_utc"], "sent_utc": j["sent_utc"],
-                                "finished_utc": j["finished_utc"], "details": _json(j["details"]),
-                                # the app's logo a winget check found (kept in memory for 2 hours)
-                                "logo": store.check_logo(j["id"]) if j["kind"] == "winget_check" else None}}
+                                "finished_utc": j["finished_utc"], "details": details,
+                                # the app's logo a winget check found (kept in memory for 2 hours), or the app's own
+                                # icon from the laptops
+                                "logo": logo}}
 
 
 HISTORY_MAX = 40

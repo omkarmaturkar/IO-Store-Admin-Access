@@ -37,6 +37,7 @@ import json
 import os
 import re
 import struct
+import threading
 from pathlib import Path
 
 from . import appnames, audit
@@ -239,44 +240,186 @@ def check_licences(db: Database) -> int:
     return made
 
 
-ICON_FROM = ("it", "website", "laptop")
+ICON_FROM = ("it", "website", "laptop", "store")
 
 
 def better_icons(db: Database) -> list[str]:
-    """IO Store apps whose icon is a website's picture (Check found no laptop with the app) or a picture several
-    different apps share (a company's logo: Microsoft's four squares on SQL Server Management Studio and Visual C++)
-    get the app's own icon, as Windows shows the installed app, once a laptop has it and sent its icon (iconbank.py:
-    after the first install, the test install before Publish). An app with no icon gets it too. A file IT chose is
-    never replaced. Returns the names of the apps that got their own icon."""
-    from . import iconbank, live
+    """Every IO Store app gets its own icon, as Windows shows the installed app, once a laptop has it and sent its
+    icon (iconbank.py: every app on every laptop, also app packages like Claude). Replaced are: no icon, a website's
+    picture (often the company's logo: Microsoft's four squares on SQL Server Management Studio), a picture several
+    apps share, and a picture from before rc.30 (where it came from is not known) that shows something else than the
+    app's own icon (iconlook.py; when it shows the same, the bigger picture stays). Kept are a file IT chose itself
+    and the app's own icon. Runs after each change of an app, when laptops send icons, and every 10 minutes. Returns
+    the names of the apps that got their own icon."""
+    from . import iconbank, iconlook, live
     with db.conn() as c:
-        apps = [dict(r) for r in c.execute("SELECT id, name, icon_sha256, icon_from, detect_names FROM store_apps "
-                                           "WHERE active=1")]
+        apps = [dict(r) for r in c.execute("SELECT id, name, publisher, icon_sha256, icon_from, detect_names "
+                                           "FROM store_apps WHERE active=1")]
         users: dict = {}
         for a in apps:
             if a["icon_sha256"]:
                 users.setdefault(a["icon_sha256"], set()).add(a["name"].strip().lower())
         shared = {sha for sha, names in users.items() if len(names) > 1}
-        want = [a for a in apps if a["icon_from"] != "it" and a["icon_from"] != "laptop" and
-                (not a["icon_sha256"] or a["icon_from"] == "website" or a["icon_sha256"] in shared)]
+        want = [a for a in apps if a["icon_from"] not in ("it", "laptop", "store")]
         if not want:
             return []
-        icons = iconbank.for_names(c, [n for a in want for n in detect_list(a) + [a["name"]]])
+        icons = iconbank.for_names(c, [n for a in want for n in _icon_names(a)])
+        pics: dict = {}
+
+        def pic(sha: str) -> bytes:
+            if sha not in pics:
+                r = c.execute("SELECT data FROM store_icons WHERE sha256=?", (sha,)).fetchone()
+                pics[sha] = bytes(r["data"]) if r else b""
+            return pics[sha]
+        plan = []                             # (app, new icon or None: keep the picture, it is the app's own)
+        for a in want:
+            sha = next((iconbank.icon_of(icons, n) for n in _icon_names(a) if iconbank.icon_of(icons, n)), None)
+            if not sha or sha in shared:
+                continue                      # no laptop sent it yet, or it is the same company logo again
+            old = a["icon_sha256"]
+            if old and old not in shared and iconlook.same_picture(old, pic(old), sha, pic(sha)):
+                plan.append((a, None))        # already the app's own icon, as a bigger copy: it stays
+            elif sha != old:
+                plan.append((a, sha))
     changed = []
     with db.tx() as c:
-        for a in want:
-            sha = next((iconbank.icon_of(icons, n) for n in detect_list(a) + [a["name"]] if iconbank.icon_of(icons, n)), None)
-            if not sha or sha == a["icon_sha256"] or sha in shared:
-                continue                      # no laptop sent it yet, or it is the same company logo again
+        for a, sha in plan:
+            if sha is None:
+                c.execute("UPDATE store_apps SET icon_from='laptop' WHERE id=? AND COALESCE(icon_from,'') IN ('','website')",
+                          (a["id"],))
+                continue
             c.execute("UPDATE store_apps SET icon_sha256=?, icon_from='laptop' WHERE id=? AND COALESCE(icon_from,'')<>'it'",
                       (sha, a["id"]))
             changed.append(a["name"])
     for name in changed:
-        audit.record(db, "STORE_APP_ICON", f"{name}: its own icon from the laptops replaces the website's picture "
-                     "(the company's logo)", actor="IO Store", details={"app": name})
+        audit.record(db, "STORE_APP_ICON", f"{name}: its own icon, as Windows shows it on the laptops, is used now",
+                     actor="IO Store", details={"app": name})
     if changed:
         live.LIVE.store_changed()             # the laptops' IO Store apps show it at once
     return changed
+
+
+def _icon_names(app: dict) -> list[str]:
+    """The names an app's icon is looked for by: how Windows lists it, its name, and its name without the company in
+    front (Windows lists "Microsoft SQL Server Management Studio 22" as "SQL Server Management Studio 22")."""
+    names = detect_list(app) + [app["name"]]
+    first = (str(app.get("publisher") or "").split() or [""])[0].strip(",.")
+    if len(first) >= 3 and app["name"].lower().startswith(first.lower() + " "):
+        names.append(app["name"][len(first) + 1:].strip())
+    return names
+
+
+STORE_LOGO_SIDE_MAX = 96          # an icon this small (the laptops send 64 x 64) gives way to the Store's logo
+_store_logos_lock = threading.Lock()
+
+
+def store_logos(db: Database, app_ids=None, fetch=None, wait: bool = False) -> list[str]:
+    """IO Store apps get the Microsoft Store's logo (storelogo.py) when they have no icon, a website's picture, a
+    picture from before rc.30 that is not their own icon, or only the small icon the laptops send: so a popular app
+    shows its real logo in the IO Store before anyone has it. A file IT chose and a bigger own icon are kept. Asks the
+    Microsoft Store (internet): runs in the background, after an app is saved and every 10 minutes. Returns the names
+    of the apps that got the Store's logo."""
+    from . import iconbank, iconlook, live, storelogo
+    if not (_store_logos_lock.acquire(timeout=120) if wait else _store_logos_lock.acquire(blocking=False)):
+        return []                             # a round is running already
+    try:
+        with db.conn() as c:
+            rows = [dict(r) for r in c.execute(
+                "SELECT a.id, a.name, a.publisher, a.icon_sha256, a.icon_from, a.detect_names, i.width AS icon_w "
+                "FROM store_apps a LEFT JOIN store_icons i ON i.sha256=a.icon_sha256 WHERE a.active=1")]
+        if app_ids is not None:
+            rows = [a for a in rows if a["id"] in set(app_ids)]
+        want = [a for a in rows if (a["publisher"] or "").strip() and (
+            not a["icon_sha256"] or a["icon_from"] in (None, "", "website")
+            or (a["icon_from"] == "laptop" and (a["icon_w"] or 0) <= STORE_LOGO_SIDE_MAX))]
+        changed = []
+        for a in want[:60]:
+            got = storelogo.find_cached(a["name"], a["publisher"] or "", fetch)
+            if not got.get("data"):
+                continue
+            try:
+                sha = save_icon(db, got["data"], "the Microsoft Store")["sha256"]
+            except StoreError:
+                continue
+            old = a["icon_sha256"]
+            if sha == old:
+                continue
+            if old and a["icon_from"] in (None, "") and (a["icon_w"] or 0) > STORE_LOGO_SIDE_MAX:
+                with db.conn() as c:
+                    r = c.execute("SELECT data FROM store_icons WHERE sha256=?", (old,)).fetchone()
+                if r is not None and iconlook.same_picture(old, bytes(r["data"]), sha, got["data"]):
+                    continue                  # its picture from before is the same logo: it stays
+            with db.tx() as c:
+                n = c.execute("UPDATE store_apps SET icon_sha256=?, icon_from='store' WHERE id=? AND active=1 AND "
+                              "COALESCE(icon_from,'') NOT IN ('it','store') AND COALESCE(icon_sha256,'')=?",
+                              (sha, a["id"], old or "")).rowcount
+            if n:
+                changed.append(a["name"])
+                audit.record(db, "STORE_APP_ICON", f"{a['name']}: its logo from the Microsoft Store is used now",
+                             actor="IO Store", details={"app": a["name"], "from": got.get("from"),
+                                                        "product_id": got.get("product_id")})
+        if changed:
+            live.LIVE.store_changed()
+        return changed
+    finally:
+        _store_logos_lock.release()
+
+
+def store_logos_later(db: Database, app_id: int) -> None:
+    """After IT saves an app: the Microsoft Store's logo in the background (the save does not wait for it)."""
+    def run():
+        try:
+            store_logos(db, [app_id])
+        except Exception:  # noqa: BLE001 - the 10-minute round tries again
+            import logging
+            logging.getLogger("iostore.icons").exception("The Microsoft Store's logo was not looked for now")
+    threading.Thread(target=run, name="store-logo", daemon=True).start()
+
+
+ICON_MARKS_FIXED = "store_icon_marks_rc34"
+
+
+def repair_icon_marks(db: Database) -> int:
+    """Once (rc.34): before rc.34 the panel saved an app's form with "IT chose this file" for a picture whose origin
+    was not known (one from before rc.30, often the company's logo from the app's website), so better_icons never
+    replaced it. A picture that was on the server before where an icon came from was recorded (database version 20)
+    can't be a file IT chose in that form: it is marked not known again, and gets the app's own icon. Returns how
+    many apps were changed."""
+    if db.get_setting(ICON_MARKS_FIXED):
+        return 0
+    with db.tx() as c:
+        since = c.execute("SELECT value FROM meta WHERE key='schema_updated_utc'").fetchone()
+        rows = []
+        if since and since["value"]:
+            rows = [dict(r) for r in c.execute(
+                "SELECT a.id, a.name FROM store_apps a JOIN store_icons i ON i.sha256=a.icon_sha256 "
+                "WHERE a.icon_from='it' AND i.uploaded_utc < ?", (since["value"],))]
+            for r in rows:
+                c.execute("UPDATE store_apps SET icon_from=NULL WHERE id=?", (r["id"],))
+    db.set_setting(ICON_MARKS_FIXED, now_utc(), "system")
+    if rows:
+        audit.record(db, "STORE_APP_ICON", f"{len(rows)} IO Store app(s) with a picture from before rc.30 get their "
+                     "own icon from the laptops: " + ", ".join(r["name"] for r in rows)[:400], actor="IO Store",
+                     details={"apps": [r["name"] for r in rows][:50]})
+    return len(rows)
+
+
+def bank_logo(db: Database, names) -> dict | None:
+    """The app's own icon as Windows shows it on the laptops (iconbank.py), for Check: {"mime", "b64", "from"}, or
+    None when no laptop sent one for these names."""
+    import base64
+    from . import iconbank
+    names = [n for n in names if isinstance(n, str) and n.strip()]
+    if not names:
+        return None
+    with db.conn() as c:
+        icons = iconbank.for_names(c, names)
+        sha = next((iconbank.icon_of(icons, n) for n in names if iconbank.icon_of(icons, n)), None)
+        r = c.execute("SELECT mime, data FROM store_icons WHERE sha256=?", (sha,)).fetchone() if sha else None
+    if r is None:
+        return None
+    return {"mime": r["mime"], "b64": base64.b64encode(bytes(r["data"])).decode("ascii"),
+            "from": "the app on your laptops, as Windows shows it"}
 
 
 def check_app(db: Database, data: dict, app_id: int | None = None) -> dict:
@@ -434,6 +577,15 @@ def get_app(db: Database, app_id: int) -> dict | None:
     return _public(r, files)
 
 
+def _own_icon_now(db: Database) -> bool:
+    try:
+        return bool(better_icons(db))
+    except Exception:  # noqa: BLE001 - the app is saved; the housekeeping tries again in 10 minutes
+        import logging
+        logging.getLogger("iostore.icons").exception("IO Store icons could not be improved")
+        return False
+
+
 def _changed() -> None:
     """Every laptop hears at once that the store changed (live.py), so the IO Store app shows it."""
     from . import live
@@ -471,6 +623,8 @@ def create_app(db: Database, data: dict, actor: str) -> dict:
                                                                               "uninstall_commands",
                                                                               "user_can_uninstall")}})
     if not app["detect_names"] and auto_detect(db, app_id):
+        app = get_app(db, app_id)
+    if _own_icon_now(db):
         app = get_app(db, app_id)
     _changed()
     return app
@@ -548,6 +702,8 @@ def update_app(db: Database, app_id: int, data: dict, actor: str) -> dict:
                      + (". Back to testing: only test laptops see it until it is published again" if back else ""),
                      actor=actor, details={"app_id": app_id, "changed": changed, "back_to_testing": back})
     if not new["detect_names"] and auto_detect(db, app_id):
+        new = get_app(db, app_id)
+    if _own_icon_now(db):
         new = get_app(db, app_id)
     _changed()
     return new
@@ -992,6 +1148,43 @@ def check_logo(job_id: int) -> dict | None:
     if not got or time.monotonic() - got[0] > LOGO_KEEP_SECONDS:
         return None
     return dict(got[1])
+
+
+_best: dict[int, tuple[float, dict]] = {}
+_best_lock = threading.Lock()
+
+
+def check_logo_best(db: Database, job_id: int, details: dict) -> dict | None:
+    """The logo the panel gets with Check's answer, best first: the installed app's own icon on that laptop, the
+    Microsoft Store's logo (big, official), the own icon another laptop sent (64 x 64), the app's website's picture.
+    Worked out once per check (the panel asks every 2 seconds)."""
+    import base64
+    import time
+    from . import storelogo
+    sent = check_logo(job_id)
+    web = bool(sent) and bool(re.search(r"website|https?:", str(sent.get("from") or ""), re.I))
+    if sent and not web:
+        return sent
+    if not isinstance(details, dict) or not details.get("found"):
+        return sent
+    with _best_lock:
+        got = _best.get(int(job_id))
+    if got is not None:
+        return got[1] or sent
+    best = None
+    try:
+        st = storelogo.find_cached(str(details.get("name") or ""), str(details.get("publisher") or ""))
+        if st.get("data"):
+            best = {"mime": st["mime"], "b64": base64.b64encode(st["data"]).decode("ascii"), "from": st["from"]}
+    except Exception:  # noqa: BLE001 - the other pictures are still used
+        best = None
+    best = best or bank_logo(db, [details.get("installed_name"), details.get("name")])
+    with _best_lock:
+        now = time.monotonic()
+        for k in [k for k, (t, _v) in _best.items() if now - t > LOGO_KEEP_SECONDS]:
+            _best.pop(k, None)
+        _best[int(job_id)] = (now, best or {})
+    return best or sent
 
 
 def check_icon(data: bytes) -> tuple[str, int | None, int | None]:

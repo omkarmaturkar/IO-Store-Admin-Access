@@ -152,12 +152,18 @@ export function StoreForm({ app, suggestName, data, onClose, onSaved, request }:
       now.scope = "user"; filled.push("install for: only the person who asks");
     }
     setV(now);
-    if (!logo || !logo.b64 || (now.iconSha && !all)) return Promise.resolve(filled);
+    // the app's own icon (as Windows shows the installed app) or its Microsoft Store logo replaces any picture but a
+    // file IT chose, the own icon and a Store logo it has; a website's picture (often the company's logo) only fills an
+    // empty icon
+    const web = !!logo && /website|https?:/i.test(logo.from || "");
+    const fromStore = !!logo && /Microsoft Store/i.test(logo.from || "");
+    const take = !!logo && !!logo.b64 && (all || !now.iconSha ||
+      (!web && now.iconFrom !== "it" && now.iconFrom !== "laptop" && now.iconFrom !== "store"));
+    if (!logo || !take) return Promise.resolve(filled);
     const raw = atob(logo.b64), bytes = new Uint8Array(raw.length);
     for (let i = 0; i < raw.length; i++) bytes[i] = raw.charCodeAt(i);
     return uploadIcon(new Blob([bytes], { type: logo.mime })).then((s) => {
-      const web = /website|https?:/i.test(logo.from || "");
-      if (alive.current) set({ iconSha: s, iconFrom: web ? "website" : "laptop" });
+      if (alive.current) set({ iconSha: s, iconFrom: web ? "website" : fromStore ? "store" : "laptop" });
       filled.push("logo (from " + (logo.from || "winget") + ")");
       return filled;
     }).catch(() => filled);
@@ -307,7 +313,7 @@ export function StoreForm({ app, suggestName, data, onClose, onSaved, request }:
       name: s.name.trim(), publisher: s.publisher.trim(), category: s.category, description: s.description.trim(),
       version: s.version.trim(), source: w ? "winget" : "file", needs_approval: s.needs,
       winget_id: w ? s.wid.trim() : "", file_sha256: w ? "" : sha, install_args: (w ? s.args : s.fileArgs).trim(),
-      icon_sha256: s.iconSha, icon_from: s.iconSha ? (s.iconFrom || "it") : "", setup_commands: s.setup, cleanup_commands: s.cleanup,
+      icon_sha256: s.iconSha, icon_from: s.iconSha ? s.iconFrom : "", setup_commands: s.setup, cleanup_commands: s.cleanup,
       uninstall_commands: s.unin, user_can_uninstall: s.canUn, detect_names: s.detect,
       whats_new: s.news, scope: w && s.scope === "user" ? "user" : "machine", update_rule: s.rule || "auto",
       licences: s.lic.trim() === "" ? null : +s.lic.trim(),
@@ -473,6 +479,11 @@ export function StoreForm({ app, suggestName, data, onClose, onSaved, request }:
           often gives its company logo (Microsoft&apos;s four squares): after the first install on a laptop, the app&apos;s own icon
           from Windows replaces it by itself. Choose a file to use your own (it is never replaced).</span> : null}
         {v.iconSha && v.iconFrom === "laptop" ? <span className="small">The app&apos;s own icon, as Windows shows it.</span> : null}
+        {v.iconSha && v.iconFrom === "store" ? <span className="small">The app&apos;s logo from the Microsoft Store.</span> : null}
+        {v.iconSha && !v.iconFrom ? <span className="small">A picture from before: the app&apos;s own icon from Windows replaces it
+          by itself as soon as a laptop has the app. Choose a file to keep your own (it is never replaced).</span> : null}
+        {!v.iconSha ? <span className="small">No icon yet: press Check. After you save, the IO Store also looks for the app&apos;s
+          logo in the Microsoft Store, and its own icon comes as soon as a laptop has the app.</span> : null}
       </div>
       <label className="check"><input type="checkbox" checked={v.needs} onChange={(e) => set({ needs: (e.currentTarget as HTMLInputElement).checked })} />
         {" Needs IT approval for each request (leave off for apps anyone may install)"}</label>

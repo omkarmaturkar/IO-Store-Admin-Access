@@ -2935,15 +2935,23 @@ class Work:
         return (hits[0] if len(hits) == 1 else name.rstrip("\u2026").strip())[:120]
 
     def _check_logo(self, details: dict) -> dict | None:
-        """The app's logo for Check: its own icon when it is installed here, else its website's picture."""
-        name = str(details.get("installed_name") or "").lower()
-        if name:
-            keys = [k for k, a in (self.machine or {}).items() if str(a.get("name") or "").lower() == name]
-            for k in keys[:3]:
-                png = self._installed_icon(k)
-                if png:
-                    return {"mime": "image/png", "b64": base64.b64encode(png).decode("ascii"),
-                            "from": "the app installed on this laptop"}
+        """The app's logo for Check: its own icon when it is installed here (a program for everyone, one in a
+        person's own profile, or an app package like Claude), else its website's picture."""
+        names = [" ".join(str(details.get(k) or "").split()).lower() for k in ("installed_name", "name")]
+        names = [n for i, n in enumerate(names) if n and n not in names[:i]]
+        keys: list[str] = []
+        for name in names:
+            keys += [k for k, a in (self.machine or {}).items() if str(a.get("name") or "").lower() == name]
+        try:
+            cands = self.icon_candidates()            # also the people's own apps and the app packages
+        except Exception:  # noqa: BLE001 - the programs for everyone are still looked at
+            cands = {}
+        keys += [cands[n][1] for n in names if n in cands]
+        for k in list(dict.fromkeys(keys))[:4]:
+            png = self._installed_icon(k)
+            if png:
+                return {"mime": "image/png", "b64": base64.b64encode(png).decode("ascii"),
+                        "from": "the app installed on this laptop"}
         sites = [str(details.get(k) or "") for k in ("homepage", "publisher_url")]
         fn = getattr(self.x, "website_logo", None) or logos.from_website
         t0 = time.monotonic()
