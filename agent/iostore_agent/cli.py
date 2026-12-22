@@ -177,9 +177,8 @@ def cmd_collect(args) -> int:
              lambda d: ("on" if d["on"] else "OFF") + (f", updated {d['updated']}" if d["updated"] else "")
              + (", tamper protection " + ("on" if d["tamper"] else "off") if d["tamper"] is not None else ""))
         part("BitLocker", winsys.bitlocker_status, lambda b: b["status"])
-        part("Firewall", winsys.firewall_status,
-             lambda f: ("on" if f["on"] else "OFF") + " (" + ", ".join(f"{k} {'on' if v else 'off'}"
-                                                                         for k, v in f["profiles"].items()) + ")")
+        from .firewallcheck import describe as firewall_text
+        part("Firewall", winsys.firewall_status, firewall_text)
         part("Disk", winsys.disk_space, lambda d: f"{d['free_gb']} GB free of {d['total_gb']} GB")
         part("Last restart", winsys.last_boot_utc, lambda t: t)
         part("Administrators", winsys.administrators,

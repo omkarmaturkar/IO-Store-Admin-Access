@@ -34,6 +34,7 @@ import win32security
 import win32service
 import win32ts
 
+from . import firewallcheck
 from .appmods import app_module
 
 ISO = "%Y-%m-%dT%H:%M:%SZ"
@@ -344,11 +345,77 @@ def _firewall_profile_on(policy, profile: int) -> bool:
         return bool(policy._oleobj_.Invoke(dispid, 0, pythoncom.DISPATCH_PROPERTYGET, True, profile))
 
 
+# The firewall (rc.37): judged the way Windows Security shows it (firewallcheck.py says how and why).
+FIREWALL_POLICY = r"SYSTEM\CurrentControlSet\Services\SharedAccess\Parameters\FirewallPolicy"   # the laptop's own
+FIREWALL_MDM = FIREWALL_POLICY + r"\Mdm"                                                        # set by Intune
+FIREWALL_GPO = r"SOFTWARE\Policies\Microsoft\WindowsFirewall"                                 # set by a group policy
+FIREWALL_KEYS = {"domain": ("DomainProfile",), "private": ("StandardProfile", "PrivateProfile"),
+                 "public": ("PublicProfile",)}
+WSC_SECURITY_PROVIDER_FIREWALL = 0x1
+
+
+def _firewall_values(base: str) -> dict:
+    """EnableFirewall of each network type under one registry key (None where it is not set)."""
+    out: dict = {}
+    for p, keys in FIREWALL_KEYS.items():
+        out[p] = None
+        for k in keys:
+            v = reg_values(HKLM, base + "\\" + k).get("EnableFirewall")
+            if isinstance(v, int):
+                out[p] = bool(v)
+                break
+    return out
+
+
+def _firewall_local() -> dict:
+    """The laptop's own Windows Firewall setting of each network type (as before rc.37); the registry when the
+    firewall's COM object does not answer."""
+    out: dict = {"domain": None, "private": None, "public": None}
+    try:
+        policy = win32com.client.Dispatch("HNetCfg.FwPolicy2")
+    except Exception:  # noqa: BLE001 - the registry below still says it
+        policy = None
+    if policy is not None:
+        for p, n in (("domain", 1), ("private", 2), ("public", 4)):
+            try:
+                out[p] = _firewall_profile_on(policy, n)
+            except Exception:  # noqa: BLE001
+                out[p] = None
+    if any(v is None for v in out.values()):
+        reg = _firewall_values(FIREWALL_POLICY)
+        out = {p: (out[p] if out[p] is not None else reg[p]) for p in out}
+    return out
+
+
+def _security_center_firewall():
+    """Windows Security's own answer for the firewall (0 good, 1 not watched, 2 poor, 3 snoozed), or None when it
+    gives none (its service is not running: S_FALSE; or wscapi.dll is not there, as on Windows Server)."""
+    try:
+        fn = ctypes.WinDLL("wscapi").WscGetSecurityProviderHealth
+        fn.argtypes = [ctypes.c_ulong, ctypes.POINTER(ctypes.c_int)]
+        fn.restype = ctypes.c_long
+        health = ctypes.c_int(-1)
+        hr = fn(WSC_SECURITY_PROVIDER_FIREWALL, ctypes.byref(health))
+    except (OSError, AttributeError):
+        return None
+    if hr != 0:
+        return None
+    return health.value if health.value in firewallcheck.WSC_TEXT else None
+
+
+def _firewall_programs() -> list[dict]:
+    """Firewall programs of other companies that Windows Security knows (Windows Firewall itself is not listed)."""
+    try:
+        rows = wmi_query("root\\SecurityCenter2", "SELECT displayName, productState FROM FirewallProduct")
+    except Exception:  # noqa: BLE001 - not on every Windows; never a reason to fail the check
+        return []
+    return [{"name": str(r.get("displayName") or ""), "on": firewallcheck.product_on(r.get("productState"))}
+            for r in rows]
+
+
 def firewall_status() -> dict:
-    policy = win32com.client.Dispatch("HNetCfg.FwPolicy2")
-    profiles = {"domain": _firewall_profile_on(policy, 1), "private": _firewall_profile_on(policy, 2),
-                "public": _firewall_profile_on(policy, 4)}
-    return {"on": all(profiles.values()), "profiles": profiles}
+    return firewallcheck.judge(_firewall_local(), _firewall_values(FIREWALL_MDM), _firewall_values(FIREWALL_GPO),
+                               _security_center_firewall(), _firewall_programs())
 
 
 def disk_space() -> dict:

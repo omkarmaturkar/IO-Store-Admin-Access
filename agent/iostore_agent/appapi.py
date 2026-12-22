@@ -198,7 +198,12 @@ def health_items(h: dict) -> dict:
             ("" if b.get("on") else "The disk is not encrypted. Contact IT to turn BitLocker on."))
     f = h.get("firewall") if isinstance(h.get("firewall"), dict) else None
     if f and f.get("on") is not None:
-        add("firewall", "Windows Firewall", "good" if f.get("on") else "bad", "On" if f.get("on") else "Off",
+        # rc.37: another company's firewall program that protects the laptop is named (Windows Security knows it)
+        others = [str(x) for x in (f.get("others") or []) if str(x).strip()]
+        prof = f.get("profiles") if isinstance(f.get("profiles"), dict) else {}
+        by_other = bool(f.get("on")) and bool(others) and not all(v is True for v in prof.values())
+        add("firewall", "Firewall" if by_other else "Windows Firewall", "good" if f.get("on") else "bad",
+            ("On (" + ", ".join(others) + ")") if by_other else ("On" if f.get("on") else "Off"),
             "" if f.get("on") else "Open Windows Security, Firewall and network protection, and turn it on. If you "
             "can't, contact IT.")
     free, total = h.get("disk_free_gb"), h.get("disk_total_gb")
