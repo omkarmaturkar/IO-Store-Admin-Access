@@ -26,7 +26,6 @@ from __future__ import annotations
 
 import os
 import re
-import shlex
 import shutil
 import subprocess
 import tempfile
@@ -144,7 +143,29 @@ def command(exe: str, job: dict) -> list[str]:
     cmd = [exe, "install", "--id", wid, "--exact", "--source", "winget", "--scope", "user", "--silent",
            "--accept-package-agreements", "--accept-source-agreements", "--disable-interactivity"]
     args = str(job.get("args") or "")
-    return cmd + (shlex.split(args, posix=False) if args else [])
+    return cmd + (split_args(args) if args else [])
+
+
+def split_args(text: str) -> list[str]:
+    """IT's install options, split the way Windows splits a command line (rc.38; the same as the agent's): spaces
+    separate options except inside double quotes, and the quotes are taken away, so --override "a b c" reaches
+    winget as one option without quotes. Backslashes stay as they are."""
+    out: list[str] = []
+    cur: list[str] = []
+    quoted = started = False
+    for ch in str(text or ""):
+        if ch == '"':
+            quoted, started = not quoted, True
+        elif ch in " \t" and not quoted:
+            if started:
+                out.append("".join(cur))
+            cur, started = [], False
+        else:
+            cur.append(ch)
+            started = True
+    if started:
+        out.append("".join(cur))
+    return out
 
 
 def _kill_tree(pid: int) -> None:

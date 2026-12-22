@@ -365,6 +365,29 @@ function Wait-IOHealth([string]$DataDir, [int]$Seconds = 90) {
 }
 
 # A repair for the agent to report (watchdog.json in its folder; it reads and removes the file)
+# Is the laptop in standby now, or did it wake up a short time ago? Read from Windows' own power events in the System
+# log (Kernel-Power 42 sleep, 107 resumed, 506 and 507 Modern Standby in and out; Power-Troubleshooter 1 back from
+# sleep), never with WMI. A laptop in standby lets the agent sleep too, so its health.json gets old; restarting it
+# then only made a "repair" for IT (seen at night on the build PC, rc.38), and three in a day were a red alert.
+function Get-IOPowerState([int]$RecentMinutes = 15) {
+    $since = (Get-Date).AddHours(-48)
+    $events = @()
+    foreach ($f in @(@{ LogName = 'System'; ProviderName = 'Microsoft-Windows-Kernel-Power'; Id = 42, 107, 506, 507; StartTime = $since },
+                     @{ LogName = 'System'; ProviderName = 'Microsoft-Windows-Power-Troubleshooter'; Id = 1; StartTime = $since })) {
+        try { $events += @(Get-WinEvent -FilterHashtable $f -MaxEvents 1 -ErrorAction Stop) } catch { }
+    }
+    if ($events.Count -eq 0) { return @{ State = 'awake'; Text = '' } }
+    $last = $events | Sort-Object TimeCreated -Descending | Select-Object -First 1
+    $minutes = [int][Math]::Floor(((Get-Date) - $last.TimeCreated).TotalMinutes)
+    if ($last.Id -eq 42 -or $last.Id -eq 506) {
+        return @{ State = 'standby'; Text = ('the laptop is in standby (since {0} minutes)' -f $minutes) }
+    }
+    if ($minutes -lt $RecentMinutes) {
+        return @{ State = 'woke'; Text = ('the laptop woke up {0} minutes ago' -f $minutes) }
+    }
+    return @{ State = 'awake'; Text = '' }
+}
+
 function Add-IONote([string]$What, [string]$Text, [bool]$Ok = $true) {
     Write-IOLog ("{0}: {1}" -f $What, $Text) $(if ($Ok) { 'OK' } else { 'FAIL' })
     try {
@@ -530,6 +553,15 @@ function Invoke-IOWatchdog([switch]$Full) {
             if (-not $h) { $why = 'no health.json' }
             elseif ([int]$h.pid -ne $svc.ProcessId) { $why = 'health.json is from another process' }
             elseif ($h.AgeSeconds -gt $IOS.HealthLimit) { $why = 'health.json is {0} seconds old' -f $h.AgeSeconds }
+            if ($why) {
+                # in standby, or just woke up: the agent writes health.json again by itself (rc.38: no restart, no
+                # repair for IT); it is checked again at the next round
+                $power = Get-IOPowerState 15
+                if ($power.State -ne 'awake') {
+                    Write-IOLog ("The agent has not written health.json ({0}), but {1}: no restart; checked again at the next round" -f $why, $power.Text)
+                    $why = $null
+                }
+            }
             if ($why) {
                 # a laptop that just woke up from sleep: the agent writes health.json again within 30 seconds
                 Write-IOLog ("The agent does not answer ({0}); waiting up to 90 seconds for it" -f $why)

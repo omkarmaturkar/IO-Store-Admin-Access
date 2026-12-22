@@ -15,7 +15,6 @@ import ctypes
 import glob
 import os
 import re
-import shlex
 import shutil
 import subprocess
 import tempfile
@@ -205,11 +204,36 @@ def winget_version() -> str:
     return out.strip().splitlines()[-1] if code == 0 and out.strip() else ""
 
 
+def split_args(text: str) -> list[str]:
+    """IT's install options for winget, split the way Windows splits a command line (rc.38): spaces separate options,
+    except inside double quotes, and the quotes themselves are taken away. So
+        --override "--quiet --wait --add Microsoft.VisualStudio.Workload.VCTools"
+    gives winget two options, the second one whole and without quotes; Python then quotes it once when it starts
+    winget. Before rc.38 the quotes stayed in the option, so winget passed one quoted word to the installer (the
+    C++ Build Tools then installed nothing). Backslashes stay as they are (paths)."""
+    out: list[str] = []
+    cur: list[str] = []
+    quoted = started = False
+    for ch in str(text or ""):
+        if ch == '"':
+            quoted, started = not quoted, True
+        elif ch in " \t" and not quoted:
+            if started:
+                out.append("".join(cur))
+            cur, started = [], False
+        else:
+            cur.append(ch)
+            started = True
+    if started:
+        out.append("".join(cur))
+    return out
+
+
 def _winget_install(exe: str, winget_id: str, extra_args: str, timeout: int, progress: Progress | None = None,
                     on_progress=None) -> dict:
     cmd = [exe, "install", "--id", winget_id, "--exact", "--source", "winget", "--scope", "machine", "--silent",
            "--accept-package-agreements", "--accept-source-agreements", "--disable-interactivity"]
-    cmd += shlex.split(extra_args, posix=False) if extra_args else []
+    cmd += split_args(extra_args) if extra_args else []
 
     def seen(text: str) -> None:
         if progress is not None and progress.feed(text) and on_progress is not None:
@@ -347,7 +371,7 @@ def install_winget(winget_id: str, extra_args: str = "", timeout: int = 3600, on
     if as_system and running_as() != "SYSTEM":   # only on the PC where IO Store is built (see run_as_system)
         cmd = [system_winget(exe), "install", "--id", winget_id, "--exact", "--source", "winget", "--scope", "machine",
                "--silent", "--accept-package-agreements", "--accept-source-agreements", "--disable-interactivity"]
-        cmd += shlex.split(extra_args, posix=False) if extra_args else []
+        cmd += split_args(extra_args) if extra_args else []
 
         def seen(text: str) -> None:
             if progress.feed(text) and on_progress is not None:
