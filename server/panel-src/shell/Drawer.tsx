@@ -28,7 +28,7 @@ interface PersonDrawerData {
 interface HistoryRow {
   kind: string; status: string; device: string; created_utc: string; finished_utc?: string | null;
   person?: string | null; by?: string | null; waited: number | null; ran: number | null;
-  waiting?: { programs?: string[]; since: string } | null; steps_text?: string | null;
+  waiting?: { programs?: string[]; since: string } | null; steps_text?: string | null; cancelled_by?: string | null;
   problem?: { why: string; fix: string; docs?: string | null } | null; result?: string | null;
   output?: string | null; command?: string | null; code_hex?: string | null; exit_code?: number | null;
 }
@@ -90,7 +90,7 @@ function AppHistory({ d, onClose }: { d: HistoryData; onClose(): void }) {
       {!rows.length ? <div className="empty">Not installed or uninstalled on a laptop yet.</div> : rows.map((r, i) => {
         const inst = r.kind === "install";
         const state = r.status === "done" ? (inst ? "Installed" : "Uninstalled") : r.status === "failed" ? (inst ? "Did not install" : "Not uninstalled")
-          : r.status === "cancelled" ? "Not picked up in time" : r.waiting ? "Update waits until the app is closed" : inst ? "Installing..." : "Uninstalling...";
+          : r.status === "cancelled" ? (r.cancelled_by ? "Cancelled by " + r.cancelled_by : "Not picked up in time") : r.waiting ? "Update waits until the app is closed" : inst ? "Installing..." : "Uninstalling...";
         const dot = r.status === "done" ? "dot" : r.status === "failed" ? "dot bad" : "dot warn";
         const exit = r.code_hex ? "Exit code " + r.code_hex
           : (r.exit_code !== null && r.exit_code !== undefined ? "Exit code " + r.exit_code : "");

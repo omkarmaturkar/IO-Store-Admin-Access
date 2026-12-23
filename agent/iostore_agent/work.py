@@ -79,7 +79,7 @@ import threading
 import time
 from datetime import datetime, timedelta, timezone
 
-from . import changes, laptopprefs, logos, openapps
+from . import changes, jobstop, laptopprefs, logos, openapps, wingettext
 from .apptext import core_key, detect_keys, name_matches, same_app  # noqa: F401  (name_matches: tests)
 from .client import ServerError
 from .wingettext import (same_version, clean_output, full_id, hex_code, install_answer, parse_export, parse_upgrades, problem_of,
@@ -132,6 +132,13 @@ HIDDEN_APPS = re.compile(r"^(io store\b|microsoft edge\b|microsoft (edgewebview|
 GONE_WAIT_SECONDS = 120           # some uninstallers start a copy of themselves and end at once: wait for the real end
 GONE_SECONDS_OWN_CODE = 60        # an uninstaller that ended with a code of its own: is the app gone anyway?
 ASKED_SECONDS = 90                # "Uninstalling" shows at once in the app, until the job arrives
+CANCEL_KINDS = ("install", "other_update")   # what the person can cancel (Cancel in the IO Store app, rc.39)
+CANCEL_NEXT_SECONDS = 120         # Cancel before the job reached the laptop: it is cancelled when it comes within this
+PERSON_STOP_SECONDS = 20          # Cancel of an install the person's IO Store app runs: it gets this long to stop it
+TEXT_CANCEL_IT = "IT started this, so it can't be cancelled here. Ask IT if you need it stopped."
+TEXT_CANCEL_SETUP = "It is being set up now and can't be stopped. It is done in a moment."
+TEXT_CANCEL_NONE = "Nothing is installing or updating for this app now."
+OPEN_CACHE_SECONDS = 60           # Open: what it starts for an app is looked for again after this
 CLOSE_CHECK_SECONDS = 15          # updates waiting for an app to close: looked at this often
 CLOSE_WAIT_DAYS = 30              # an update waits at most this long for its app to close
 IN_USE_RETRY_MINUTES = 30         # winget said the app is in use though no program of it is open: tried again after
@@ -342,6 +349,13 @@ class Work:
         self.icon_run = {"running": False, "next": time.monotonic() + ICONS_FIRST_SECONDS}
         self.close_next = 0.0                # when the updates waiting for an app to close are looked at next
         self.close_done: dict[int, dict] = {}   # job id -> how an update that waited ended (the app opens it again)
+        # Cancel (rc.39): the job running now stops (jobstop: the job thread's event), a job fetched but not started is
+        # answered at once and skipped, one not fetched yet is answered when it comes
+        self.cancel_ev = threading.Event()
+        self.cancel_by = ""
+        self.cancel_done: set[int] = set()         # jobs answered "cancelled" before they ran: skipped by the worker
+        self.cancel_next: dict = {}                # key -> (who, when): cancelled before its job reached the laptop
+        self.open_cache: dict = {}                 # Open (rc.40): (keys, names, sid) -> (when, what Open starts)
 
     # ------------------------------------------------------------------ state helpers
     @property
@@ -493,16 +507,182 @@ class Work:
         for job in (answer or {}).get("jobs", []):
             if isinstance(job, dict) and isinstance(job.get("id"), int):
                 log.info("Job %s from IT: %s", job["id"], job.get("kind"))
-                pl = job.get("payload") or {}
-                self.waiting[job["id"]] = {"kind": job.get("kind"), "app_id": pl.get("app_id"),
-                                           "entry_key": pl.get("entry_key") if isinstance(pl.get("entry_key"), str) else None,
-                                           "other": self.progress_key(job) if job.get("kind") == "other_update" else None}
+                if self._cancelled_before(job):
+                    continue
+                self.waiting[job["id"]] = self._waiting_entry(job)
                 self.jobs.put(job)
         if self.waiting:
             self._tell_app()
 
+    def _waiting_entry(self, job: dict) -> dict:
+        """What the IO Store app is shown of a job fetched and not started yet (and what Cancel needs)."""
+        pl = job.get("payload") or {}
+        return {"kind": job.get("kind"), "app_id": pl.get("app_id"),
+                "entry_key": pl.get("entry_key") if isinstance(pl.get("entry_key"), str) else None,
+                "other": self.progress_key(job) if job.get("kind") == "other_update" else None,
+                "it": str(pl.get("by") or "") == "it",
+                "sid": str(pl.get("user_sid") or "").lower() if pl.get("scope") == "user" else ""}
+
+    # ------------------------------------------------------------------ Cancel (the IO Store app, rc.39)
+    def _cancel_key(self, w: dict | None):
+        """What the IO Store app knows a job by (an IO Store app's id, or other_key), when the person can cancel it."""
+        if not w or w.get("kind") not in CANCEL_KINDS:
+            return None
+        return w.get("other") if w.get("kind") == "other_update" else w.get("app_id")
+
+    def _cancel_result(self, job: dict, by: str) -> dict:
+        p = job.get("payload") or {}
+        name = str(p.get("name") or p.get("winget_id") or "The app")
+        what = "update" if self.is_update(job) else "install"
+        who = (by or "the person on the laptop")[:120]
+        log.info("%s of %s cancelled by %s", what.capitalize(), name, who)
+        return {"ok": False, "exit_code": None, "message": f"{name}: {what} cancelled by {who}"[:500],
+                "details": {"problem": "cancelled", "cancelled_by": who,
+                            "scope": "user" if p.get("scope") == "user" else "machine"}}
+
+    def _answer_cancelled(self, job: dict, by: str) -> None:
+        """A job that did not start: answered "cancelled" now (the IO Store app and the panel see it at once)."""
+        self.answer(f"/api/agent/jobs/{int(job['id'])}/result", self._cancel_result(job, by))
+        app = getattr(self.agent, "app", None)
+        if app is not None:
+            app.server_changed(store=True)
+
+    def _cancelled_before(self, job: dict) -> bool:
+        """A job that comes after the person pressed Cancel for it (it had not reached the laptop): answered now."""
+        key = self._cancel_key(self._waiting_entry(job))
+        c = self.cancel_next.pop(key, None) if key is not None else None
+        if not c or time.monotonic() - c[1] > CANCEL_NEXT_SECONDS or self._waiting_entry(job)["it"]:
+            return False
+        self._answer_cancelled(job, c[0])
+        return True
+
+    def can_cancel(self, key, sid: str = "") -> bool:
+        """Can the person cancel what runs or waits for this app now (the Cancel button of the IO Store app)?"""
+        me = (sid or "").lower()
+        cur = self.current
+        for w in ([cur] if cur else []) + list(self.waiting.values()):
+            if self._cancel_key(w) == key and (not w.get("sid") or w.get("sid") == me):
+                if w.get("it"):
+                    return False
+                return not (w is cur and self.progress.get(key) == "Setting it up")
+        return isinstance(key, str) and key in self.asked_others      # Update pressed, its job not here yet
+
+    def cancel(self, key, sid: str, by: str) -> dict:
+        """The person pressed Cancel (like the Microsoft Store): the install or update of this app stops. Running:
+        winget or the installer and everything it started are ended within a second (jobstop); fetched and not
+        started: answered at once and skipped; waiting for its app to close: answered and dropped; not on the
+        laptop yet (Update pressed a moment ago): answered when it comes. What IT started is not cancelled here,
+        nor IT's setup after install once it runs."""
+        me = (sid or "").lower()
+        cur = self.current
+        if cur and self._cancel_key(cur) == key and (not cur.get("sid") or cur.get("sid") == me):
+            if cur.get("it"):
+                return {"ok": False, "code": "it_started", "error": TEXT_CANCEL_IT}
+            if self.progress.get(key) == "Setting it up":
+                return {"ok": False, "code": "too_late", "error": TEXT_CANCEL_SETUP}
+            self.cancel_by = by
+            self._cev().set()
+            with self.person_cv:
+                self.person_cv.notify_all()                  # an install their IO Store app runs (_as_person)
+            self._set_progress(key, "Cancelling", now=True)
+            log.info("Cancel pressed by %s for the job running now (%s)", by, cur.get("id"))
+            return {"ok": True, "state": "stopping"}
+        for jid, w in list(self.waiting.items()):
+            if self._cancel_key(w) == key and (not w.get("sid") or w.get("sid") == me):
+                if w.get("it"):
+                    return {"ok": False, "code": "it_started", "error": TEXT_CANCEL_IT}
+                self.waiting.pop(jid, None)
+                self.cancel_done.add(jid)                     # the worker skips it when it comes to it
+                self._answer_cancelled({"id": jid, "kind": w.get("kind"), "payload": self._payload_of(jid)}, by)
+                self._tell_app()
+                return {"ok": True, "state": "cancelled"}
+        for jid, rec in list(self._waits().items()):        # an update waiting for its app to close
+            if not isinstance(rec, dict) or rec.get("ui") != key or rec.get("queued") or \
+                    (rec.get("sid") and rec.get("sid") != me):
+                continue
+            job = rec.get("job") or {}
+            if str((job.get("payload") or {}).get("by") or "") == "it":
+                return {"ok": False, "code": "it_started", "error": TEXT_CANCEL_IT}
+            with self.agent.state_lock:
+                self._waits().pop(jid, None)
+            self.agent._save_state()
+            self._answer_cancelled(job, by)
+            self._tell_app()
+            return {"ok": True, "state": "cancelled"}
+        if isinstance(key, str) and key in self.asked_others or isinstance(key, int):
+            # Update pressed (or an install IT approved) a moment ago: its job has not reached the laptop yet
+            self.cancel_next[key] = (by, time.monotonic())
+            self.asked_others.pop(key, None) if isinstance(key, str) else None
+            self.asked_by.pop(key, None) if isinstance(key, str) else None
+            self.next_poll = 0.0
+            self._tell_app()
+            return {"ok": True, "state": "pending"}
+        return {"ok": False, "code": "nothing", "error": TEXT_CANCEL_NONE}
+
+    # ------------------------------------------------------------------ Open (the IO Store app, rc.40)
+    def open_target(self, keys, names, sid: str | None = None) -> str:
+        """What Open starts for an installed app, as the Start menu would (like Open in the Microsoft Store): an
+        app package by its app (shell:AppsFolder\\<family>!<app>), any other app by its Start menu shortcut, the
+        one named like it or the one that starts a program in its own folder (appopen.py). "" when the app has none
+        (a runtime, a command-line tool): the IO Store app shows no Open then. Remembered for a minute."""
+        keys = [k for k in (keys or []) if isinstance(k, str) and k][:6]
+        names = [n for n in (names or []) if isinstance(n, str) and n.strip()][:8]
+        cache = self.__dict__.setdefault("open_cache", {})
+        ck = (tuple(keys), tuple(names), (sid or "").lower())
+        hit = cache.get(ck)
+        if hit and time.monotonic() - hit[0] < OPEN_CACHE_SECONDS:
+            return hit[1]
+        out = ""
+        try:
+            from .appmods import app_module
+            pk, ao, ai = app_module("apppackages"), app_module("appopen"), _appicons()
+            machine = self.machine_all() if hasattr(self, "machine_all") else (self.machine or {})
+            own = self.apps_of(sid) if sid else {}
+            menus = ai.start_menus(sid or None, False)
+            for key in keys:
+                low = key.lower()
+                if ":pkg:" in low or low.startswith(("pkg:", "store:")):
+                    root = pk.root_for(low, None)
+                    out = ao.package_target(root, pk) if root else ""
+                else:
+                    entry = dict(own.get(key) or machine.get(key) or {})
+                    values: dict = {}
+                    if re.match(r"^(m64|m32|u):", low):
+                        try:
+                            values, _sid = ai._entry(key, None)
+                        except Exception:  # noqa: BLE001 - its entry could not be read: its name still finds it
+                            values = {}
+                    out = ao.find(names + [str(entry.get("name") or "")], openapps.folders_of(values, entry), menus)
+                if out:
+                    break
+        except Exception:  # noqa: BLE001 - Open is not offered for it
+            log.debug("What Open starts could not be found for %s", keys, exc_info=True)
+            out = ""
+        if len(cache) > 400:
+            cache.clear()
+        cache[ck] = (time.monotonic(), out)
+        return out
+
+    def forget_open(self) -> None:
+        """After an install, update or uninstall: Open is looked for again (new or moved Start menu shortcuts)."""
+        self.__dict__.setdefault("open_cache", {}).clear()
+        try:
+            from .appmods import app_module
+            app_module("appopen").forget()
+        except Exception:  # noqa: BLE001 - nothing remembered
+            pass
+
+    def _payload_of(self, jid: int) -> dict:
+        """The payload of a job still in the queue (to name it in the answer)."""
+        with self.jobs.mutex:
+            for job in list(self.jobs.queue):
+                if isinstance(job, dict) and job.get("id") == jid:
+                    return job.get("payload") or {}
+        return {}
+
     # ------------------------------------------------------------------ the job thread
     def worker(self, stop: threading.Event) -> None:
+        jobstop.use(self._cev())               # only this thread's programs are stopped by Cancel
         while not stop.is_set():
             try:
                 job = self.jobs.get(timeout=1)
@@ -510,7 +690,19 @@ class Work:
                 continue
             self.run_job(job)
 
+    def _cev(self) -> threading.Event:
+        """The job thread's Cancel event (made here too for a Work built without __init__, as older tests do)."""
+        ev = self.__dict__.get("cancel_ev")
+        if ev is None:
+            ev = self.cancel_ev = threading.Event()
+            self.cancel_by = ""
+        return ev
+
     def run_job(self, job: dict) -> dict:
+        done = self.__dict__.get("cancel_done")
+        if done and job.get("id") in done:              # cancelled before it started: answered already
+            done.discard(job.get("id"))
+            return {"ok": False, "message": "cancelled"}
         kind = job.get("kind")
         handler = {"install": self._install, "uninstall": self._uninstall, "admin_on": self._admin_on,
                    "admin_off": self._admin_off, "admin_change": self._admin_change, "check": self._check,
@@ -520,9 +712,9 @@ class Work:
             return self._refuse_auto(job, why)
         self.busy = f"{kind} {job.get('id')}"
         pl = job.get("payload") or {}
-        self.current = {"id": job.get("id"), "kind": kind, "app_id": pl.get("app_id"),
-                        "entry_key": pl.get("entry_key") if isinstance(pl.get("entry_key"), str) else None,
-                        "other": self.progress_key(job) if kind == "other_update" else None}
+        self._cev().clear()
+        self.cancel_by = ""
+        self.current = dict(self._waiting_entry(job), id=job.get("id"))
         self.waiting.pop(job.get("id"), None)
         entry_keys: list[str] = []
         if self.is_update(job):
@@ -538,12 +730,21 @@ class Work:
         self._set("job_running", dict(self.current, started_utc=_iso()))
         if kind in ("install", "uninstall", "other_update"):
             self._tell_app()                     # the IO Store app shows "Installing", "Uninstalling" or "Updating" now
+        cancelled = False
         try:
             result = handler(job) if handler else {"ok": False, "message": f"This agent does not know the job {kind}."}
+            if self._cev().is_set() and kind in CANCEL_KINDS and not result.get("ok"):
+                raise jobstop.JobCancelled()          # it ended while Cancel was pressed: it was the cancel
+        except jobstop.JobCancelled:
+            cancelled = True
+            result = self._cancel_result(job, self.cancel_by)
         except Exception as exc:  # noqa: BLE001 - every failure goes back to IT as an answer
             log.exception("Job %s failed", job.get("id"))
             result = {"ok": False, "message": f"{type(exc).__name__}: {exc}"[:400]}
         finally:
+            self._cev().clear()
+            if kind in ("install", "uninstall", "other_update"):
+                self.forget_open()                    # its Start menu shortcut may be new, moved or gone
             self.busy = ""
             self.current = None
             self.progress.pop(self.progress_key(job), None)
@@ -580,6 +781,8 @@ class Work:
             self.asked_others.pop(aid, None)
             # the person who pressed Update is told how it ended (an automatic update is not announced)
             tell = self.asked_by.pop(aid, "") or ("" if pl.get("auto") else str(pl.get("user_sid") or ""))
+        if cancelled:
+            tell = ""                                    # they pressed Cancel themselves: no notification
         if kind in ("install", "uninstall", "other_update") and aid is not None:
             self.asked.pop(aid, None)
             self.note_seq += 1
@@ -587,10 +790,10 @@ class Work:
                                "name": str((job.get("payload") or {}).get("name") or ""), "mono": time.monotonic(),
                                "id": f"{self.boot}:{self.note_seq}", "tell": tell.lower(),
                                "from": str(pl.get("from") or ""), "to": str(pl.get("to") or ""),
-                               "moved": bool((result.get("details") or {}).get("moved"))}
+                               "moved": bool((result.get("details") or {}).get("moved")), "cancelled": cancelled}
             self.agent.next["heartbeat"] = 0.0           # the panel shows what is installed now
             self.upd["soon"] = time.monotonic() + AFTER_JOB_CHECK_SECONDS
-        if self.is_update(job):
+        if self.is_update(job) and not cancelled:
             self._log_update(job, result, tell, entry_keys)
         app = getattr(self.agent, "app", None)
         if app is not None:
@@ -879,7 +1082,7 @@ class Work:
     def note(self, app_id: int) -> dict | None:
         n = self.notes.get(app_id)
         if n and time.monotonic() - n["mono"] < 1800:
-            return {k: n[k] for k in ("id", "kind", "ok", "message")}
+            return dict({k: n[k] for k in ("id", "kind", "ok", "message")}, cancelled=bool(n.get("cancelled")))
         return None
 
     def uninstall_notes(self) -> list[dict]:
@@ -1027,12 +1230,21 @@ class Work:
             self._set_progress(app_id, "Downloading", now=True)
             t0 = time.monotonic()
             try:
-                self.agent.client.download("/api/agent/file", {"sha256": sha}, dest, sha,
-                                           int(p.get("file_size") or 0) + 1)
+                self.agent.client.download(
+                    "/api/agent/file", {"sha256": sha}, dest, sha, int(p.get("file_size") or 0) + 1,
+                    on_progress=lambda done, total: self._set_progress(
+                        app_id, f"Downloading {wingettext._size_text(done / 1048576)} of "
+                                f"{wingettext._size_text(max(total, done) / 1048576)}"))
             except ServerError as exc:
                 return {"ok": False, "message": f"The installer could not be downloaded: {exc.message}",
                         "details": {"problem": "download_failed", "scope": scope,
                                     "steps": [{"step": "Downloading", "seconds": int(time.monotonic() - t0)}]}}
+            if jobstop.asked():                       # Cancel pressed while it downloaded
+                try:
+                    dest.unlink()
+                except OSError:
+                    pass
+                raise jobstop.JobCancelled()
             t1 = time.monotonic()
             self._set_progress(app_id, "Installing", now=True)
             try:
@@ -1162,6 +1374,14 @@ class Work:
         with self.person_cv:
             while pj["state"] != "done":
                 now = time.monotonic()
+                if self._cev().is_set():
+                    # Cancel: not started yet, it is simply not handed over; running, their IO Store app is told
+                    # to stop winget (its next question, at most a few seconds) and gets a moment for it
+                    if pj["state"] == "waiting":
+                        break
+                    pj.setdefault("stop", now)
+                    if now - pj["stop"] > PERSON_STOP_SECONDS:
+                        break
                 if pj["state"] == "waiting" and now - pj["asked"] > PERSON_PICKUP_SECONDS:
                     timeout = "pickup"
                     break
@@ -1171,6 +1391,8 @@ class Work:
                 self.person_cv.wait(1)
             self.person_job = None
         self._tell_app()
+        if self._cev().is_set():
+            raise jobstop.JobCancelled()
         waited = int((pj["started"] or time.monotonic()) - pj["asked"])
         steps = [{"step": "Waiting for the IO Store app", "seconds": waited}]
         if timeout == "pickup" and action == "remove_own":
@@ -1340,6 +1562,11 @@ class Work:
         if pj and pj["state"] == "waiting" and pj["sid"] == (sid or "").lower():
             return {k: pj.get(k) for k in ("id", "action", "winget_id", "args", "name", "app_id", "key", "silent")}
         return None
+
+    def person_job_stopping(self, job_id, sid: str) -> bool:
+        """Cancel was pressed for the install this person's IO Store app runs: it ends winget now."""
+        pj = self.person_job
+        return bool(pj and pj["id"] == job_id and pj["sid"] == (sid or "").lower() and pj.get("stop"))
 
     def person_job_update(self, job_id, sid: str, state: str, data: dict | None = None) -> bool:
         with self.person_cv:
@@ -3139,8 +3366,7 @@ class Work:
         self.agent._save_state()
         pl = job.get("payload") or {}
         log.info("%s was closed: its update runs now", rec.get("name"))
-        self.waiting[int(jid)] = {"kind": job.get("kind"), "app_id": pl.get("app_id"), "entry_key": None,
-                                  "other": self.progress_key(job) if job.get("kind") == "other_update" else None}
+        self.waiting[int(jid)] = self._waiting_entry(job)
         self.jobs.put(job)
         self._tell_app()
 
@@ -3240,7 +3466,10 @@ class Work:
                 "still_open": list(close.get("still_open") or []),
                 "close_at": close.get("at") if close.get("forced") else None,
                 "deadline_utc": _iso(since + timedelta(days=days)) if days and since else None,
-                "in_use": bool(rec.get("retry_utc")) and not rec.get("programs"), "auto": bool(rec.get("auto"))}
+                "in_use": bool(rec.get("retry_utc")) and not rec.get("programs"), "auto": bool(rec.get("auto")),
+                # Cancel (rc.39): the person may drop an update that waits for its app, unless IT started it
+                "can_cancel": not rec.get("queued") and
+                str(((rec.get("job") or {}).get("payload") or {}).get("by") or "") != "it"}
         return out
 
     def close_now_for(self, sid: str) -> list[dict]:

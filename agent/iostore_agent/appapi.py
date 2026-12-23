@@ -54,6 +54,7 @@ from .wingettext import version_newer
 log = logging.getLogger("iostore.app")
 
 USER_SID = re.compile(r"^S-1-(5-21|12-1)-[0-9-]+$")
+WINGET_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._+-]{1,127}$")   # as work.ID_RE
 SHA_RE = re.compile(r"^[0-9a-f]{64}$")
 STORE_SECONDS = 15                # a change IT makes in the panel shows in the app within seconds
 REQUESTS_SECONDS = 10
@@ -487,7 +488,55 @@ class AppApi:
         update = getattr(self.work, "person_job_update", None)
         if jid is None or update is None or not update(jid, caller["sid"], state, extra):
             raise AppError("This install is not waiting for you.", "no_job")
-        return {"done": True}
+        stopping = getattr(self.work, "person_job_stopping", None)
+        return {"done": True, "stop": bool(callable(stopping) and stopping(jid, caller["sid"]))}   # Cancel (rc.39)
+
+    def op_open_target(self, data: dict, caller: dict) -> dict:
+        """Open (rc.40): what the person's IO Store app starts for an installed app (it starts it as them, after its
+        own check: an app package's app, or a shortcut in the Start menu). app_id: an IO Store app; key: an app on
+        the Installed page (one this person can see)."""
+        sid = caller["sid"]
+        aid = _int(data.get("app_id"))
+        if aid is not None and aid > 0:
+            a = next((x for x in self.work.catalog() if x.get("id") == aid), None)
+            if a is None:
+                raise AppError("This app is not in the IO Store any more. Refresh the page.", "not_found")
+            keys = self._open_keys(self.work.entries(a, sid))
+            name = str(a.get("name") or "")
+        else:
+            key = str(data.get("key") or "").lower()
+            mine = {str(x.get("key") or "").lower(): x for x in (self.work.laptop_apps(sid) or [])}
+            if not key or key not in mine:
+                raise AppError("This app is not on this laptop's list (any more). Refresh the page.", "not_installed")
+            a, keys, name = mine[key], [key], str(mine[key].get("name") or "")
+        if not keys:
+            raise AppError(f"{name} is not installed on this laptop.", "not_installed")
+        target = self._open_target(keys, a, sid)
+        if not target:
+            raise AppError(f"{name} has no app in the Start menu to open. Start it the way you usually do.", "no_open")
+        return {"target": target, "name": name}
+
+    def op_cancel_install(self, data: dict, caller: dict) -> dict:
+        """Cancel (rc.39), like the Microsoft Store: stop the install or update of an app on this laptop. app_id: an
+        IO Store app; winget_id (+ mine: the copy in your own profile): an app that is not in the IO Store."""
+        aid = _int(data.get("app_id"))
+        wid = data.get("winget_id")
+        if aid is not None and aid > 0:
+            key = aid
+        elif isinstance(wid, str) and WINGET_ID.fullmatch(wid):
+            key = self.work.other_key(wid, caller["sid"] if data.get("mine") is True else "")
+        else:
+            raise AppError("Choose the app.", "bad_request")
+        fn = getattr(self.work, "cancel", None)
+        if not callable(fn):
+            raise AppError("This agent can't cancel installs. Update the IO Store.", "bad_op")
+        user = self._user(caller)
+        r = fn(key, caller["sid"], user["display_name"] or user["account"])
+        if not r.get("ok"):
+            raise AppError(str(r.get("error") or "It can't be cancelled now."), str(r.get("code") or "nothing"))
+        log.info("Cancel pressed in the IO Store app by %s (%s): %s", user["account"], key, r.get("state"))
+        self.bump(store=True)
+        return {"state": str(r.get("state") or "")}
 
     def op_person_job_start(self, data: dict, caller: dict) -> dict:
         return self._person_job(data, caller, "running")
@@ -609,12 +658,14 @@ class AppApi:
             if (rs and rs != me) or wid.lower() in held:
                 continue
             key = self.work.other_key(wid, rs)
+            w_close = waits.get(key)
             w = when.get(f"{wid.lower()}|{rs}") if isinstance(when.get(f"{wid.lower()}|{rs}"), dict) else {}
             same = w.get("version") == r.get("available")
             out.append({"id": wid, "name": _text(r.get("name"), 120) or wid, "installed": _text(r.get("installed"), 60),
                         "available": _text(r.get("available"), 60), "mine": bool(rs), "busy": busy.get(key),
                         "key": _text(r.get("key"), 260),           # its entry in Windows' list: the app shows its icon
                         "progress": progress.get(key, "") if busy.get(key) else "",
+                        "can_cancel": bool(busy.get(key) or w_close) and self._can_cancel(key, sid),
                         "when_utc": str(w.get("when_utc") or "") if same and rule == "auto" else "",
                         "stopped": bool(w.get("stopped")) if same else False, "last": self.work.note(key),
                         "wait_close": waits.get(key)})
@@ -728,10 +779,38 @@ class AppApi:
             b["mine_key"] = e["user"][0] if e and not e["machine"] and e["user"] else None
             b["busy"] = busy.get(a["id"])
             b["progress"] = (getattr(self.work, "progress", None) or {}).get(a["id"], "") if b["busy"] else ""
+
             b["last"] = self.work.note(a["id"])
             b["wait_close"] = waits.get(a["id"]) if b["installed"] else None   # its update waits for it to close
+            b["can_cancel"] = (b["busy"] == "installing" or bool(b["wait_close"])) and \
+                self._can_cancel(a["id"], sid or "")
+            # Open (rc.40), like the Microsoft Store: installed here and something in the Start menu to start
+            b["open"] = bool(b["installed"] and not b["busy"]) and bool(self._open_target(self._open_keys(e), a, sid))
             out.append(b)
         return out
+
+    def _open_keys(self, e: dict | None) -> list[str]:
+        """An IO Store app's entries in Windows' list: in the person's profile first, then for everyone."""
+        e = e or {}
+        return [k for k in list(e.get("user") or []) + list(e.get("machine") or []) if isinstance(k, str)]
+
+    def _open_target(self, keys: list[str], a: dict, sid: str | None) -> str:
+        fn = getattr(self.work, "open_target", None)
+        if not callable(fn) or not keys:
+            return ""
+        names = [str(a.get("name") or "")] + [str(x) for x in (a.get("detect") or []) if isinstance(x, str)]
+        return fn(keys, names, sid)
+
+    def _can_cancel(self, key, sid: str) -> bool:
+        """Cancel is shown for an install or update the person may stop (not what IT started, not IT's setup)."""
+        fn = getattr(self.work, "can_cancel", None)
+        if not callable(fn):
+            return False
+        if fn(key, sid):
+            return True
+        waits_for = getattr(self.work, "close_waits_for", None)        # an update waiting for its app to close
+        w = waits_for(sid) if callable(waits_for) else {}
+        return bool(isinstance(w.get(key), dict) and w[key].get("can_cancel"))
 
     def _still_newer(self, row: dict, e: dict | None, sid: str | None) -> bool:
         """An update the check found is still to be had (the version Windows lists for that copy, for everyone or
@@ -806,6 +885,9 @@ class AppApi:
         user = self._user(caller)
         self._limit(caller["sid"])
         body["user"] = user
+        nxt = getattr(self.work, "cancel_next", None)
+        if isinstance(nxt, dict) and isinstance(body.get("store_app_id"), int):
+            nxt.pop(body["store_app_id"], None)       # asked again after a Cancel: this one is not cancelled
         r = self._client().post("/api/agent/requests", body).get("request", {})
         self._changed(caller["sid"])
         r = r if isinstance(r, dict) else {}
@@ -986,6 +1068,7 @@ class AppApi:
         allowed = self.work.others_allowed()
         for a in apps:
             a["busy"] = busy.get(a["key"])
+            a["open"] = not a["busy"] and bool(self._open_target([a["key"]], a, caller["sid"]))    # Open (rc.40)
             a["last"] = self.work.note("e:" + a["key"]) if a["scope"] == "machine" else None
             if a["store_app_id"]:
                 a["action"] = "store"          # the IO Store app shows the store's own button
@@ -1104,6 +1187,8 @@ OPS = {
     "person_registered": AppApi.op_person_registered,
     "web_logo": AppApi.op_web_logo,
     "close_for_update": AppApi.op_close_for_update,
+    "cancel_install": AppApi.op_cancel_install,
+    "open_target": AppApi.op_open_target,
     "closed_for_update": AppApi.op_closed_for_update,
     "icon": AppApi.op_icon,
     "requests": AppApi.op_requests,

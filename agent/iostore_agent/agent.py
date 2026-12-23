@@ -592,7 +592,9 @@ class Agent:
 
         from .local import PACKAGE_ROOT, package_info
         launcher = PACKAGE_ROOT / "app" / "IOStore.pyw"
-        pythonw = Path(sys.executable).with_name("pythonw.exe")
+        pythonw = Path(sys.executable).with_name("IOStore.exe")     # the app's own name in Task Manager (rc.39)
+        if not pythonw.is_file():
+            pythonw = Path(sys.executable).with_name("pythonw.exe")   # a package from before rc.39
         if not package_info() or not launcher.is_file() or not pythonw.is_file():
             return
         from .appkeeper import AppKeeper

@@ -679,8 +679,13 @@ def job_result(db: Database, device: dict, jid: int, data: dict, org: str = "Inf
         if j["status"] not in ("sent", "queued"):
             return {"ok": True, "already": j["status"]}
         now = now_utc()
+        # Cancel in the IO Store app (rc.39): the person stopped an install or update; not a failure
+        by = str(details.get("cancelled_by") or "")[:120]
+        cancelled = not ok and j["kind"] in ("install", "other_update") and details.get("problem") == "cancelled" \
+            and bool(by)
         c.execute("UPDATE jobs SET status=?, finished_utc=?, result=?, exit_code=?, details=? WHERE id=?",
-                  ("done" if ok else "failed", now, message, exit_code, json.dumps(details) if details else None, jid))
+                  ("done" if ok else "cancelled" if cancelled else "failed", now, message, exit_code,
+                   json.dumps(details) if details else None, jid))
         payload = json.loads(j["payload"] or "{}")
         dev = c.execute("SELECT * FROM devices WHERE id=?", (device["id"],)).fetchone()
         r = c.execute("SELECT * FROM requests WHERE id=?", (j["request_id"],)).fetchone() if j["request_id"] else None
@@ -689,7 +694,14 @@ def job_result(db: Database, device: dict, jid: int, data: dict, org: str = "Inf
             pid = payload["person_id"]
         pname = (c.execute("SELECT display_name FROM people WHERE id=?", (pid,)).fetchone() or [None])[0] if pid else None
         upd = payload.get("update") if isinstance(payload.get("update"), dict) else None
-        if j["kind"] == "install" and upd is not None:
+        if cancelled:
+            if j["request_id"]:
+                c.execute("UPDATE requests SET status='cancelled', ok=0, result=? WHERE id=? AND status='approved'",
+                          (message[:300] or "Cancelled", j["request_id"]))
+            name = str(payload.get("name") or payload.get("winget_id") or "an app")
+            what = "Update" if upd is not None or j["kind"] == "other_update" else "Install"
+            log_rows.append(("STORE_CANCELLED", f"{what} of {name} cancelled on {dev['name']} by {by}", "info"))
+        elif j["kind"] == "install" and upd is not None:
             how = "automatic update" if upd.get("auto") else (f"asked by {pname}" if pname else "asked in the IO Store app")
             to = str(upd.get("to") or "")
             _finish_request(c, j["request_id"], ok, message or ("Updated" if ok else "Update failed"))
@@ -1206,6 +1218,7 @@ def app_history(db: Database, app_id) -> dict:
             "command": details.get("command") or "", "output": str(details.get("output") or "")[-1800:],
             "problem": ex, "waiting": details.get("waiting") if j["status"] == "sent" and
             isinstance(details.get("waiting"), dict) else None,
+            "cancelled_by": str(details.get("cancelled_by") or "")[:120] or None if j["status"] == "cancelled" else None,
         })
     return {"ok": True, "app": {"id": app["id"], "name": app["name"], "source": app["source"],
                                 "winget_id": app["winget_id"], "scope": app["scope"], "stage": app["stage"],

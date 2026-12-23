@@ -240,6 +240,17 @@ label.check input{margin-top:2px;accent-color:var(--acc);width:17px;height:17px;
 .state.wait{color:var(--warn);font-weight:600}
 .spin{width:15px;height:15px;border-radius:50%;border:2px solid var(--line2);border-top-color:var(--acc);animation:spin .9s linear infinite;flex:none}
 @keyframes spin{to{transform:rotate(360deg)}}
+/* progress of an install or update (rc.40): the words, Cancel, and a bar under them */
+.prog{display:inline-grid;gap:6px;width:240px;max-width:100%;min-width:0;vertical-align:middle}
+.prog .ptext{display:flex;align-items:center;justify-content:space-between;gap:8px;min-width:0;font-size:13px;color:var(--ink2)}
+.prog .plabel{min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.prog .btn.small{height:28px;padding:0 10px;flex:none}
+.pbar{position:relative;display:block;height:4px;border-radius:2px;background:var(--line2);overflow:hidden}
+.pfill{position:absolute;inset:0;border-radius:2px;background:var(--acc);transform-origin:left center;transform:scaleX(0);transition:transform .45s cubic-bezier(.2,.7,.3,1)}
+.pbar.ind .pfill{right:auto;width:36%;transform:translateX(-100%);animation:pslide 1.4s cubic-bezier(.45,0,.55,1) infinite}
+@keyframes pslide{from{transform:translateX(-100%)}to{transform:translateX(280%)}}
+.nowc .ns .prog{display:grid;width:100%;margin-top:4px}
+.nowc .ns .prog .ptext{font-size:12px}
 .empty{padding:44px 20px;text-align:center;color:var(--ink2)}
 
 /* ---------------------------------------------------------------- Featured: the big glass banner on the Store */
@@ -497,6 +508,7 @@ dl.sumry{margin:0;padding:14px 16px;border-radius:14px;background:var(--hover);b
  .mode{grid-template-columns:1fr}
 }
 @media (prefers-reduced-motion:reduce){*{transition:none !important;animation-duration:0s !important}}
+@media (prefers-reduced-motion:reduce){.pbar.ind .pfill{animation:none;width:100%;transform:none;opacity:.45}}
 /* Step 6z5: Recently updated on the Updates page, and the note when Windows has IO Store's notifications off */
 .updrow.recent .tags{display:inline-flex;gap:6px;margin-left:8px;flex-wrap:wrap;vertical-align:middle}
 .card.notify{display:flex;align-items:center;gap:12px;justify-content:space-between;margin:0 0 14px;flex-wrap:wrap}

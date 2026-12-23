@@ -10,7 +10,8 @@ IO Store app. Laptops need nothing installed first.
 Output (the folder Intune packs into a .intunewin, or that install.ps1 is run from by hand):
     C:\IOStore\build\IOStore-<version>\
         install.ps1   uninstall.ps1   detect.ps1   IOStore-Watchdog.ps1   README.txt
-        IOStore-<version>.zip          the program: python\, agent\, app\, watchdog\, trust\, package.json,
+        IOStore-<version>.zip          the program: python\ (with IOStore.exe and IOStoreAgent.exe: IO Store's own
+                                       names in Task Manager, exebrand.py), agent\, app\, watchdog\, trust\, package.json,
                                        MANIFEST.sha256 (the fingerprint of every file, for the watchdog)
         IOStore-<version>.zip.sha256
 
@@ -227,6 +228,21 @@ def main(argv=None) -> int:
 
     n_rt = copy_runtime(base, stage / "python")
     (stage / "python" / f"python{pyver}._pth").write_text(pth_text(), encoding="ascii")
+    # IO Store's own programs (rc.39): Task Manager shows "IO Store" and "IO Store Agent", not "Python"
+    import exebrand
+    ico = SRC / "app" / "iostore_app" / "ui" / "io-store.ico"
+    try:
+        named = [exebrand.make(stage / "python" / src, stage / "python" / dst, desc, ver, ico)
+                 for src, dst, desc in (("pythonw.exe", "IOStore.exe", "IO Store"),
+                                        ("python.exe", "IOStoreAgent.exe", "IO Store Agent"))]
+    except (OSError, ValueError) as exc:
+        print(f"FAIL  IO Store's own programs could not be made: {exc}")
+        return 1
+    if named != ["IO Store", "IO Store Agent"]:
+        print(f"FAIL  Windows reads other names from IO Store's own programs: {named}")
+        return 1
+    print("OK    IO Store's own programs: IOStore.exe (the app) and IOStoreAgent.exe (the service), with IO Store's "
+          "icon; Task Manager shows IO Store and IO Store Agent")
     dists = closure(ROOTS)
     n_site = copy_site(dists, site)
     n_agent = copy_tree(SRC / "agent" / "iostore_agent", stage / "agent" / "iostore_agent", "*.py")
@@ -274,6 +290,26 @@ def main(argv=None) -> int:
         print("      " + (r.stdout + r.stderr).strip().replace("\n", "\n      ")[:2000])
         return 1
     print(f"OK    The packaged Python starts on its own and loads every part ({r.stdout.strip()})")
+    r = subprocess.run([str(stage / "python" / "IOStoreAgent.exe"), "-B", "-c", probe], capture_output=True, text=True,
+                       cwd=str(stage), env={k: v for k, v in os.environ.items() if not k.startswith("PYTHON")})
+    if r.returncode != 0 or "venv" in r.stdout.lower():
+        print("FAIL  IOStoreAgent.exe does not start the packaged Python:")
+        print("      " + (r.stdout + r.stderr).strip().replace("\n", "\n      ")[:2000])
+        return 1
+    seen = stage / "iostore-exe-probe.txt"       # IOStore.exe has no console: it writes what it loaded to a file
+    r = subprocess.run([str(stage / "python" / "IOStore.exe"), "-B", "-c",
+                        probe.rsplit(";", 1)[0] + f"; open(r'{seen}', 'w').write(sys.version.split()[0] + ' ' + sys.prefix)"],
+                       capture_output=True, text=True, timeout=120, cwd=str(stage),
+                       env={k: v for k, v in os.environ.items() if not k.startswith("PYTHON")})
+    try:
+        loaded = seen.read_text().strip()
+        seen.unlink()
+    except OSError:
+        loaded = ""
+    if r.returncode != 0 or not loaded:
+        print(f"FAIL  IOStore.exe does not start the packaged Python (exit code {r.returncode})")
+        return 1
+    print("OK    IOStore.exe and IOStoreAgent.exe start the packaged Python and load every part")
 
     n_files = write_manifest(stage)
     out.mkdir(parents=True)

@@ -251,8 +251,19 @@ function Get-IOService {
                               PathName = [string]$k.ImagePath; StartMode = $mode; StartName = [string]$k.ObjectName }
 }
 
+# The service's program: IOStoreAgent.exe, IO Store's own copy of Python (Task Manager shows "IO Store Agent",
+# rc.39); python.exe in a package from before rc.39
 function Get-IOServiceCommand([string]$InstallDir) {
-    return ('"{0}" -B -m iostore_agent service' -f (Join-Path $InstallDir 'python\python.exe'))
+    $exe = Join-Path $InstallDir 'python\IOStoreAgent.exe'
+    if (-not (Test-Path -LiteralPath $exe)) { $exe = Join-Path $InstallDir 'python\python.exe' }
+    return ('"{0}" -B -m iostore_agent service' -f $exe)
+}
+
+# The IO Store app's program: IOStore.exe (Task Manager shows "IO Store", rc.39); pythonw.exe before rc.39
+function Get-IOAppExe([string]$InstallDir) {
+    $exe = Join-Path $InstallDir 'python\IOStore.exe'
+    if (-not (Test-Path -LiteralPath $exe)) { $exe = Join-Path $InstallDir 'python\pythonw.exe' }
+    return $exe
 }
 
 function Test-IOFailureActions {
@@ -300,8 +311,8 @@ function Stop-IOProgram([string]$InstallDir) {
     }
     $prefix = $InstallDir.TrimEnd('\') + '\'
     for ($i = 0; $i -lt 10; $i++) {
-        # the program's own Python only (python.exe, pythonw.exe), found without WMI
-        $left = @(Get-Process -Name 'python', 'pythonw' -ErrorAction SilentlyContinue | Where-Object {
+        # the program's own Python only (IOStoreAgent.exe, IOStore.exe, python.exe, pythonw.exe), found without WMI
+        $left = @(Get-Process -Name 'IOStoreAgent', 'IOStore', 'python', 'pythonw' -ErrorAction SilentlyContinue | Where-Object {
             $path = $null
             try { $path = $_.Path } catch { }
             $path -and $path.StartsWith($prefix, [System.StringComparison]::OrdinalIgnoreCase) })
@@ -318,7 +329,12 @@ function Set-IOService([string]$InstallDir) {
     $done = New-Object System.Collections.Generic.List[string]
     $s = Get-IOService
     if ($s -and ($s.PathName -ne $bin -or $s.StartName -ne 'LocalSystem')) {
-        Write-IOLog ("The service was changed ({0}; {1}); setting it up again" -f $s.PathName, $s.StartName) 'WARN'
+        $older = ('"{0}" -B -m iostore_agent service' -f (Join-Path $InstallDir 'python\python.exe'))
+        if ($s.PathName -eq $older -and $s.StartName -eq 'LocalSystem') {
+            Write-IOLog 'The service starts IO Store Agent (IOStoreAgent.exe) from now on, not python.exe; setting it up again' 'OK'
+        } else {
+            Write-IOLog ("The service was changed ({0}; {1}); setting it up again" -f $s.PathName, $s.StartName) 'WARN'
+        }
         Stop-IOService 45
         $r = Invoke-IONative 'sc.exe' @('delete', $IOS.Service)
         for ($i = 0; $i -lt 20 -and (Get-Service -Name $IOS.Service -ErrorAction SilentlyContinue); $i++) { Start-Sleep -Seconds 1 }
@@ -407,7 +423,7 @@ function Add-IONote([string]$What, [string]$Text, [bool]$Ok = $true) {
 
 # ------------------------------------------------------------------------------------------------ the app
 function Test-IOApp($Reg) {
-    $want = '"{0}" "{1}" --tray' -f (Join-Path $Reg.InstallDir 'python\pythonw.exe'), (Join-Path $Reg.InstallDir 'app\IOStore.pyw')
+    $want = '"{0}" "{1}" --tray' -f (Get-IOAppExe ([string]$Reg.InstallDir)), (Join-Path $Reg.InstallDir 'app\IOStore.pyw')
     $run = $null
     try { $run = (Get-ItemProperty -Path $IOS.RunKey -Name 'IOStore' -ErrorAction Stop).IOStore } catch { }
     return ($run -eq $want) -and (Test-Path -LiteralPath $IOS.StartLink)
@@ -415,7 +431,7 @@ function Test-IOApp($Reg) {
 
 function Set-IOApp([string]$InstallDir) {
     $py = Join-Path $InstallDir 'python\python.exe'
-    $r = Invoke-IONative $py @('-B', '-m', 'iostore_app.install', 'add', '--pythonw', (Join-Path $InstallDir 'python\pythonw.exe'))
+    $r = Invoke-IONative $py @('-B', '-m', 'iostore_app.install', 'add', '--pythonw', (Get-IOAppExe $InstallDir))
     if ($r.Code -ne 0) { throw ("the IO Store app could not be put in the Start menu and at sign-in: {0}" -f $r.Text) }
 }
 

@@ -121,6 +121,43 @@ class Api:
             return {"ok": False, "error": "Choose the update.", "code": "bad_request"}
         return safe_ask("close_for_update", {"job_id": job_id}, timeout=20)
 
+    def open_app(self, app_id=None, key=None):
+        """Open (rc.40), like the Microsoft Store: start an installed app as the person. The agent says what (it
+        knows the app's entry and folders); only an app package's app or a shortcut in the Start menu is started."""
+        from . import appicons, appopen
+        if isinstance(app_id, int) and not isinstance(app_id, bool) and app_id > 0:
+            r = safe_ask("open_target", {"app_id": app_id}, timeout=20)
+        elif isinstance(key, str) and 0 < len(key) <= 300:
+            r = safe_ask("open_target", {"key": key}, timeout=20)
+        else:
+            return {"ok": False, "error": "Choose the app.", "code": "bad_request"}
+        if not r.get("ok"):
+            return r
+        target, name = str(r.get("target") or ""), str(r.get("name") or "The app")
+        if not appopen.allowed(target, appicons.start_menus(None, True)):
+            self._log.warning("Open: not started (not an app or a Start menu shortcut): %s", target)
+            return {"ok": False, "error": f"{name} could not be opened from here. Open it from the Start menu.",
+                    "code": "not_allowed"}
+        try:
+            if target.startswith(appopen.APPS_FOLDER):
+                subprocess.Popen(["explorer.exe", target], close_fds=True)
+            else:
+                os.startfile(target)
+        except OSError as exc:
+            self._log.warning("Open of %s failed: %s", name, exc)
+            return {"ok": False, "error": f"{name} could not be opened ({exc.strerror or exc}).", "code": "open_failed"}
+        self._log.info("Open: %s started (%s)", name, os.path.basename(target) if not target.startswith("shell:") else target)
+        return {"ok": True}
+
+    def cancel_install(self, app_id=None, winget_id=None, mine=False):
+        """Cancel (rc.39), like the Microsoft Store: stop an install or update. app_id: an IO Store app; winget_id
+        and mine: an app that is not in the IO Store (mine: the copy in your own profile)."""
+        if isinstance(app_id, int) and not isinstance(app_id, bool) and app_id > 0:
+            return safe_ask("cancel_install", {"app_id": app_id}, timeout=20)
+        if isinstance(winget_id, str) and 0 < len(winget_id) <= 128:
+            return safe_ask("cancel_install", {"winget_id": winget_id, "mine": mine is True}, timeout=20)
+        return {"ok": False, "error": "Choose the app.", "code": "bad_request"}
+
     def health(self, recheck=False):
         return safe_ask("health", {"recheck": bool(recheck)}, timeout=20)
 

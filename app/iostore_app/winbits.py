@@ -100,7 +100,12 @@ def ask_window_to_show() -> bool:
 
 
 def pythonw() -> str:
+    """The program that starts the app's parts: IOStore.exe in the laptop package (Task Manager shows "IO Store",
+    rc.39), else pythonw.exe next to this Python (while IO Store is built, and packages from before rc.39)."""
     exe = sys.executable
+    own = os.path.join(os.path.dirname(exe), "IOStore.exe")
+    if os.path.basename(exe).lower() != "iostore.exe" and os.path.exists(own):
+        return own
     if exe.lower().endswith("python.exe"):
         alt = exe[:-len("python.exe")] + "pythonw.exe"
         if os.path.exists(alt):

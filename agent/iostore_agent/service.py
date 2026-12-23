@@ -2,7 +2,10 @@
 
 The service is registered by install.ps1 with this command line:
 
-    "C:\\Program Files\\IO Store\\python\\python.exe" -B -m iostore_agent service
+    "C:\\Program Files\\IO Store\\python\\IOStoreAgent.exe" -B -m iostore_agent service
+
+IOStoreAgent.exe is IO Store's own copy of the package's python.exe (its name, version and icon: Task Manager shows
+"IO Store Agent", rc.39; package/exebrand.py). A package from before rc.39 used python.exe itself.
 
 Windows starts that process; it hands itself to the Service Control Manager here. Stop and shut-down set the stop
 flag, so the agent ends cleanly (run.json "clean"). If the agent ends in any other way, the process ends with an

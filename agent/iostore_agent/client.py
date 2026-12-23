@@ -118,16 +118,22 @@ class Client:
                             "X-IO-Signature": base64.b64encode(sig).decode("ascii")})
         return urllib.request.Request(self.base + path, data=body, method="POST", headers=headers)
 
-    def download(self, path: str, data: dict, dest, sha256: str, max_bytes: int, timeout: int = 600) -> int:
-        """A signed POST whose answer is a file. Written to dest; its SHA-256 must match. Returns the size."""
+    def download(self, path: str, data: dict, dest, sha256: str, max_bytes: int, timeout: int = 600,
+                 on_progress=None) -> int:
+        """A signed POST whose answer is a file. Written to dest; its SHA-256 must match. Returns the size.
+        on_progress(done_bytes, total_bytes): after each part (the IO Store app's progress bar, rc.40). In the job
+        thread, Cancel stops it after the part that is coming in (jobstop: at most a second or two)."""
+        from . import jobstop
         req = self._request(path, data, True)
         h = hashlib.sha256()
         size = 0
         tmp = str(dest) + ".part"
         try:
             with self._opener.open(req, timeout=timeout) as resp, open(tmp, "wb") as f:
+                total = int(resp.headers.get("Content-Length") or 0) if hasattr(resp, "headers") else 0
                 while True:
-                    chunk = resp.read(1024 * 1024)
+                    jobstop.check()
+                    chunk = resp.read(256 * 1024)
                     if not chunk:
                         break
                     size += len(chunk)
@@ -135,6 +141,8 @@ class Client:
                         raise ServerError(200, "bad_file", "The installer is larger than the store says.")
                     h.update(chunk)
                     f.write(chunk)
+                    if on_progress is not None:
+                        on_progress(size, total or max_bytes)
         except urllib.error.HTTPError as exc:
             _remove(tmp)
             raw = exc.read()
@@ -148,7 +156,7 @@ class Client:
         except (urllib.error.URLError, OSError, TimeoutError) as exc:
             _remove(tmp)
             raise _unreachable(exc, "The installer could not be downloaded") from None
-        except ServerError:
+        except (ServerError, jobstop.JobCancelled):
             _remove(tmp)
             raise
         if h.hexdigest() != sha256:

@@ -162,6 +162,7 @@ def problem_of(code, scope: str = "machine") -> str:
 # ----------------------------------------------------------------------------- reading winget while it runs
 _SIZE = re.compile(r"(\d+(?:\.\d+)?)\s*(KB|MB|GB)\s*/\s*(\d+(?:\.\d+)?)\s*(KB|MB|GB)", re.IGNORECASE)
 _BAR = re.compile(r"^[-\\|/ \u2588\u2592\u2591.]+$")
+_PERCENT = re.compile(r"(?:^|[\s\u2588\u2592\u2591])(\d{1,3})\s?%\s*$")
 LABELS = {"ready": "Getting ready", "download": "Downloading", "verify": "Checking the download",
           "install": "Installing", "uninstall": "Uninstalling", "setup": "Setting it up"}
 
@@ -190,12 +191,14 @@ class Progress:
         self.done_mb = 0.0
         self.total_mb = 0.0
         self.found = ""
+        self.percent: int | None = None        # winget's own percent while it installs (app packages, rc.40)
         self.text = LABELS[first]
         self._rest = ""
 
     def _go(self, phase: str) -> None:
         if phase != self.phase:
             self.phase = phase
+            self.percent = None
             self.marks.append((phase, self.clock()))
 
     def feed(self, chunk: str) -> bool:
@@ -203,8 +206,12 @@ class Progress:
         data = self._rest + (chunk or "")
         parts = re.split(r"[\r\n]", data)
         self._rest = parts.pop() if parts else ""
-        for line in parts + ([self._rest] if _SIZE.search(self._rest) else []):
+        for line in parts + ([self._rest] if _SIZE.search(self._rest) or _PERCENT.search(self._rest) else []):
             s = line.strip()
+            pc = _PERCENT.search(s) if s else None
+            if pc and self.phase in ("install", "uninstall") and not _SIZE.search(s):
+                self.percent = min(100, int(pc.group(1)))
+                continue
             if not s or _BAR.match(s):
                 continue
             low = s.lower()
@@ -224,6 +231,8 @@ class Progress:
                 self._go("uninstall")
         if self.phase == "download" and self.total_mb:
             self.text = f"Downloading {_size_text(self.done_mb)} of {_size_text(self.total_mb)}"
+        elif self.phase in ("install", "uninstall") and self.percent is not None:
+            self.text = f"{LABELS[self.phase]} {self.percent}%"       # the IO Store app's progress bar reads it
         else:
             self.text = LABELS.get(self.phase, "Working")
         return self.text != before

@@ -28,6 +28,7 @@ import win32net
 import win32process
 import win32security
 
+from . import jobstop
 from .apptext import same_id_other_case, silent_from
 from .winsys import ADMINS_SID, CREATE_NO_WINDOW, wmi_query
 
@@ -107,6 +108,15 @@ def _kill_tree(pid: int) -> None:
         pass
 
 
+def _stop(p) -> None:
+    """End a program that is still running and everything it started, and wait a moment for it."""
+    _kill_tree(p.pid)
+    try:
+        p.wait(30)
+    except subprocess.TimeoutExpired:
+        pass
+
+
 def _run(cmd, timeout: int, on_output=None, keep: int = 12) -> tuple[int, str]:
     """Run a program and wait until IT has ended.
 
@@ -117,7 +127,10 @@ def _run(cmd, timeout: int, on_output=None, keep: int = 12) -> tuple[int, str]:
 
     on_output(text): called about every second with what the program printed since (so the IO Store app can
     show Downloading 45 MB of 150 MB). The file is then read through a second handle of its own: moving the
-    position of the program's handle would make the program write in the wrong place."""
+    position of the program's handle would make the program write in the wrong place.
+
+    Cancel (rc.39): in the job thread, the person's Cancel ends the program and everything it started within a
+    second, and jobstop.JobCancelled goes up to the job."""
     if on_output is None:
         with tempfile.TemporaryFile() as out:
             try:
@@ -125,15 +138,19 @@ def _run(cmd, timeout: int, on_output=None, keep: int = 12) -> tuple[int, str]:
                                      creationflags=CREATE_NO_WINDOW)
             except OSError as exc:
                 return -1, f"The program could not be started: {exc}"
-            try:
-                code = p.wait(timeout)
-            except subprocess.TimeoutExpired:
-                _kill_tree(p.pid)
+            end = time.monotonic() + timeout
+            while True:
                 try:
-                    p.wait(30)
+                    code = p.wait(1)
+                    break
                 except subprocess.TimeoutExpired:
                     pass
-                return -1, f"Stopped after {timeout // 60} minutes without finishing."
+                if jobstop.asked():
+                    _stop(p)
+                    raise jobstop.JobCancelled()
+                if time.monotonic() >= end:
+                    _stop(p)
+                    return -1, f"Stopped after {timeout // 60} minutes without finishing."
             out.seek(0)
             data = out.read()
         return signed32(code), _tail(data, keep)
@@ -162,12 +179,11 @@ def _run(cmd, timeout: int, on_output=None, keep: int = 12) -> tuple[int, str]:
                         pass
                 if code is not None:
                     break
+                if jobstop.asked():
+                    _stop(p)
+                    raise jobstop.JobCancelled()
                 if time.monotonic() >= end:
-                    _kill_tree(p.pid)
-                    try:
-                        p.wait(30)
-                    except subprocess.TimeoutExpired:
-                        pass
+                    _stop(p)
                     return -1, f"Stopped after {timeout // 60} minutes without finishing."
             rest = rd.read()
             if rest:
@@ -332,6 +348,10 @@ def run_as_system(cmd: list[str], timeout: int, on_output=None) -> tuple[int, st
             time.sleep(1)
             if on_output is not None:
                 seen = _feed_new(out, seen, on_output)
+            if jobstop.asked():                   # Cancel: the task and what it started end (finally removes it)
+                with jobstop.shielded():
+                    _run(["schtasks", "/End", "/TN", name], 60)
+                raise jobstop.JobCancelled()
         if not os.path.exists(done):
             return -1, f"Stopped after {timeout // 60} minutes without finishing."
         time.sleep(0.5)
@@ -349,7 +369,8 @@ def run_as_system(cmd: list[str], timeout: int, on_output=None) -> tuple[int, st
             data = b""
         return signed32(rc), _tail(data, 12)
     finally:
-        _run(["schtasks", "/Delete", "/TN", name, "/F"], 60)
+        with jobstop.shielded():
+            _run(["schtasks", "/Delete", "/TN", name, "/F"], 60)
         shutil.rmtree(folder, ignore_errors=True)
 
 

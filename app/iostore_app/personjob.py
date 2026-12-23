@@ -34,9 +34,11 @@ import time
 CREATE_NO_WINDOW = 0x08000000
 RUN_SECONDS = 60 * 60
 PROGRESS_SECONDS = 2.0
+STOP_CHECK_SECONDS = 4.0      # while winget runs, the agent is asked at least this often whether Cancel was pressed
 ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._+-]{1,127}$")
 _SIZE = re.compile(r"(\d+(?:\.\d+)?)\s*(KB|MB|GB)\s*/\s*(\d+(?:\.\d+)?)\s*(KB|MB|GB)", re.IGNORECASE)
 _BAR = re.compile(r"^[-\\|/ \u2588\u2592\u2591.]+$")
+_PERCENT = re.compile(r"(?:^|[\s\u2588\u2592\u2591])(\d{1,3})\s?%\s*$")
 LABELS = {"ready": "Getting ready", "download": "Downloading", "verify": "Checking the download",
           "install": "Installing", "uninstall": "Uninstalling"}
 FAMILY_RE = re.compile(r"^[A-Za-z0-9.\-]{2,50}_[a-z0-9]{13}$", re.IGNORECASE)
@@ -69,20 +71,26 @@ class Progress:
         self.phase = first
         self.marks = [(first, clock())]
         self.done_mb = self.total_mb = 0.0
+        self.percent: int | None = None
         self.text = LABELS[first]
         self._rest = ""
 
     def _go(self, phase: str) -> None:
         if phase != self.phase:
             self.phase = phase
+            self.percent = None
             self.marks.append((phase, self.clock()))
 
     def feed(self, chunk: str) -> bool:
         before = self.text
         parts = re.split(r"[\r\n]", self._rest + (chunk or ""))
         self._rest = parts.pop() if parts else ""
-        for line in parts + ([self._rest] if _SIZE.search(self._rest) else []):
+        for line in parts + ([self._rest] if _SIZE.search(self._rest) or _PERCENT.search(self._rest) else []):
             s = line.strip()
+            pc = _PERCENT.search(s) if s else None
+            if pc and self.phase in ("install", "uninstall") and not _SIZE.search(s):
+                self.percent = min(100, int(pc.group(1)))
+                continue
             if not s or _BAR.match(s):
                 continue
             low = s.lower()
@@ -100,6 +108,8 @@ class Progress:
                 self._go("uninstall")
         if self.phase == "download" and self.total_mb:
             self.text = f"Downloading {_size_text(self.done_mb)} of {_size_text(self.total_mb)}"
+        elif self.phase in ("install", "uninstall") and self.percent is not None:
+            self.text = f"{LABELS[self.phase]} {self.percent}%"
         else:
             self.text = LABELS.get(self.phase, "Working")
         return self.text != before
@@ -214,6 +224,7 @@ def run(job: dict, ask, log, popen=subprocess.Popen, winget=find_winget, seconds
     log.info("%s %s for this person (winget, as them)", {"uninstall": "Uninstalling", "upgrade": "Updating"}.get(
         str(job.get("action")), "Installing"), name)
     fd, path = tempfile.mkstemp(prefix="iostore-person-", suffix=".txt")
+    cancelled = False
     chunks: list[bytes] = []
     code = None
     told = 0.0
@@ -235,9 +246,17 @@ def run(job: dict, ask, log, popen=subprocess.Popen, winget=find_winget, seconds
                 new = rd.read()
                 if new:
                     chunks.append(new)
-                    if progress.feed(new.decode("utf-8", "replace")) and time.monotonic() - told >= PROGRESS_SECONDS:
-                        told = time.monotonic()
-                        ask("person_job_progress", {"id": jid, "text": progress.text})
+                fed = bool(new) and progress.feed(new.decode("utf-8", "replace"))
+                if code is None and ((fed and time.monotonic() - told >= PROGRESS_SECONDS)
+                                     or time.monotonic() - told >= STOP_CHECK_SECONDS):
+                    # the progress for the page, and at least every few seconds: was Cancel pressed? (rc.39)
+                    told = time.monotonic()
+                    if ask("person_job_progress", {"id": jid, "text": progress.text}).get("stop") is True:
+                        _kill_tree(proc.pid)
+                        chunks.append(b"\nCancelled.")
+                        cancelled = True
+                        code = -1
+                        break
                 if code is not None:
                     break
                 if time.monotonic() >= end:
@@ -255,6 +274,8 @@ def run(job: dict, ask, log, popen=subprocess.Popen, winget=find_winget, seconds
             pass
     result = {"id": jid, "exit_code": signed32(code), "steps": progress.steps(),
               "output": tail(b"".join(chunks).decode("utf-8", "replace"))}
+    if cancelled:
+        result["cancelled"] = True
     log.info("%s for this person ended with code %s", name, result["exit_code"])
     ask("person_job_done", result)
     return result

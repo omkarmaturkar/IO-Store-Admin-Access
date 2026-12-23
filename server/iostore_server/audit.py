@@ -24,7 +24,7 @@ DEVICE_NOTIFY = {"REQUEST_SENT", "REQUEST_APPROVED", "REQUEST_DENIED", "REQUEST_
                  "STORE_INSTALLED", "STORE_INSTALL_FAILED", "STORE_UNINSTALL_ASKED", "STORE_UNINSTALLED",
                  "STORE_UNINSTALL_FAILED", "LAPTOP_CHECKED", "ADMIN_TIME_CHANGE_ASKED", "ADMIN_TIME_CHANGED",
                  "ADMIN_TIME_GIVEN", "STORE_UPDATED", "STORE_UPDATE_FAILED", "STORE_OTHER_UPDATE_ASKED",
-                 "STORE_OTHER_UPDATED", "STORE_OTHER_UPDATE_FAILED"}
+                 "STORE_OTHER_UPDATED", "STORE_OTHER_UPDATE_FAILED", "STORE_CANCELLED"}
 # a red alert that counts (self-test alerts are kept in the log but not counted): use in SQL on the events table
 REAL_ALERT = "severity='alert' AND json_extract(details,'$.self_test') IS NULL"   # self_test is only ever true
 
@@ -122,6 +122,7 @@ TYPE_TEXT = {
     "STORE_OTHER_UPDATE_ASKED": "App update asked",
     "STORE_OTHER_UPDATED": "App updated",
     "STORE_OTHER_UPDATE_FAILED": "App update failed",
+    "STORE_CANCELLED": "Install or update cancelled",
     "STORE_OTHER_UPDATE_STOPPED": "App update stopped",
     "STORE_OTHER_UPDATE_RELEASED": "App update given to everyone",
     "STORE_OTHER_HOLD": "App held at its version",

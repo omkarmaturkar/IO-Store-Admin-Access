@@ -684,7 +684,7 @@
       (S.apps || []).map(function (x) {
         return [x.id, x.name, x.publisher, x.version, x.description, x.category, x.needs_approval, x.testing, x.installed,
           x.installed_for, x.busy, x.progress, x.can_uninstall, x.mine_key, x.icon_sha256, x.installs, x.update, x.installed_version,
-          x.for_person, x.last && [x.last.id, x.last.ok], x.wait_close];
+          x.for_person, x.last && [x.last.id, x.last.ok], x.wait_close, x.can_cancel, x.open];
       }),
       (S.rows || []).map(function (r) { return [r.id, r.status, r.job_status, r.ok, r.why, r.retry, r.fixed]; })]);
   }
@@ -973,11 +973,81 @@
     var now = new Date();
     return d.toDateString() === now.toDateString() ? "today at " + hm(d) : d.getDate() + " " + MONTHS[d.getMonth()] + " at " + hm(d);
   }
-  function waitState(w, name) {
+  function waitState(w, name, stop) {
     var at = toDate(w.close_at);
     if (w.closing) return h("span", { class: "state" }, h("span", { class: "spin", "aria-hidden": "true" }), "Closing " + name + "...");
     var btn = h("button", { type: "button", class: "btn primary", onclick: function () { askClose(w, name); } }, "Close and update");
-    return h("span", { class: "state" }, at ? "Closes at " + hm(at) : "Updates when you close it", btn);
+    return h("span", { class: "state" }, at ? "Closes at " + hm(at) : "Updates when you close it",
+      stop && w.can_cancel ? cancelBtn(stop, name, "") : null, btn);
+  }
+  // ---- Cancel (rc.39), like the Microsoft Store: an install or update that waits, downloads or runs is stopped.
+  // stop: {app_id} for an IO Store app, {winget_id, mine} for another app. While its installer runs, the person is
+  // asked first (stopping an installer half way can leave the app unusable until it is installed again).
+  function cancelInstall(stop, name, progress) {
+    function send(btn, done) {
+      if (btn) busy(btn, true, "Stopping...");
+      call("cancel_install", stop.app_id || null, stop.winget_id || null, !!stop.mine).then(function (r) {
+        if (btn) busy(btn, false);
+        if (done) done(r);
+        if (!r.ok) { if (!done) toast(r.error || name + " could not be cancelled.", "bad"); return; }
+        toast(r.state === "stopping" ? "Stopping " + name + "..." : name + ": cancelled.", "ok");
+        refreshStore(true);
+        refreshRequests(true);
+      });
+    }
+    if (!/^(Installing|Updating|Removing|Setting)/.test(progress || "")) { send(null, null); return; }
+    dialog(function (box, close) {
+      var err = h("div", { class: "err", role: "alert" });
+      var yes = h("button", { type: "button", class: "btn danger" }, "Stop it");
+      yes.addEventListener("click", function () {
+        send(yes, function (r) {
+          if (!r.ok) { err.textContent = r.error || name + " could not be cancelled."; return; }
+          close();
+        });
+      });
+      add(box, [h("h2", { id: "dlgTitle" }, "Stop " + name + "?"),
+        h("p", null, "The installer of " + name + " is running now. If you stop it, " + name +
+          " may not open until it is installed again. You can install or update it again any time."),
+        err, h("div", { class: "actions" }, h("button", { type: "button", class: "btn quiet", onclick: close }, "Keep going"), yes)]);
+    });
+  }
+  function cancelBtn(stop, name, progress) {
+    if (progress === "Cancelling") return null;
+    return h("button", { type: "button", class: "btn quiet small", "aria-label": "Cancel " + name,
+      onclick: function () { cancelInstall(stop, name, progress); } }, "Cancel");
+  }
+  // ---- Progress (rc.40), like the Microsoft Store: the words and a bar. "Downloading 45 MB of 150 MB" and
+  // "Installing 35%" fill the bar; "Getting ready", "Installing" without a percent and "Starting soon" move a
+  // part of it (a still bar when animations are off).
+  function progressPct(text) {
+    var t = String(text || "");
+    function mb(x) { if (/^less/.test(x)) return 0.5; var p = x.split(" "); return parseFloat(p[0]) * (p[1] === "GB" ? 1024 : 1); }
+    var m = /Downloading (less than 1 MB|[\d.]+ (?:MB|GB)) of ([\d.]+ (?:MB|GB))/.exec(t);
+    if (m) { var all = mb(m[2]); return all > 0 ? Math.max(0, Math.min(100, Math.round(mb(m[1]) / all * 100))) : null; }
+    var pc = /(\d{1,3})%\s*$/.exec(t);
+    return pc ? Math.min(100, parseInt(pc[1], 10)) : null;
+  }
+  // label: the words; stop: what Cancel stops (null: no Cancel here); running: the agent's own progress words
+  // (Cancel asks first while the installer runs)
+  function progressBox(label, stop, name, running) {
+    var pct = progressPct(label);
+    var bar = h("span", { class: "pbar" + (pct === null ? " ind" : ""), role: "progressbar", "aria-label": (name ? name + ": " : "") + label,
+      "aria-valuemin": pct === null ? null : "0", "aria-valuemax": pct === null ? null : "100", "aria-valuenow": pct === null ? null : String(pct) },
+      h("span", { class: "pfill", style: pct === null ? null : "transform:scaleX(" + (pct / 100) + ")" }));
+    return h("span", { class: "prog" }, h("span", { class: "ptext" }, h("span", { class: "plabel", title: label }, label),
+      stop ? cancelBtn(stop, name, running || "") : null), bar);
+  }
+  // ---- Open (rc.40), like the Microsoft Store: starts an installed app as you (what the Start menu starts)
+  function openBtn(what, name, primary) {
+    return h("button", { type: "button", class: primary ? "btn primary small" : "btn small", "aria-label": "Open " + name,
+      onclick: function (e) {
+        var b = e && e.currentTarget;
+        if (b) busy(b, true, "Opening...");
+        call("open_app", what.app_id || null, what.key || null).then(function (r) {
+          if (b) setTimeout(function () { busy(b, false); }, 1500);
+          if (!r.ok) toast(r.error || name + " could not be opened.", "bad");
+        });
+      } }, "Open");
   }
   function waitNote(w, name) {
     var at = toDate(w.close_at), until = toDate(w.deadline_utc);
@@ -1018,15 +1088,16 @@
   function otherRow(o) {
     var right;
     var oname = plainName(o.name, o.installed);
-    if (o.busy) right = h("span", { class: "state" }, h("span", { class: "spin", "aria-hidden": "true" }), o.progress || "Updating...");
-    else if (o.wait_close) right = waitState(o.wait_close, oname);
+    var ostop = { winget_id: o.id, mine: !!o.mine };
+    if (o.busy) right = progressBox(o.progress || "Updating...", o.can_cancel ? ostop : null, oname, o.progress);
+    else if (o.wait_close) right = waitState(o.wait_close, oname, o.can_cancel ? ostop : null);
     else if (o.stopped) right = h("span", { class: "state wait" }, otherWhen(o));
     else {
       var btn = h("button", { type: "button", class: "btn " + (othersRule() === "auto" ? "quiet" : "primary"), onclick: function () { askOther([o]); } },
         othersRule() === "auto" ? "Update now" : "Update");
       right = othersRule() === "auto" ? h("span", { class: "state" }, otherWhen(o), btn) : btn;
     }
-    var l = o.last && !o.last.ok && !o.busy ? o.last : null;
+    var l = o.last && !o.last.ok && !o.last.cancelled && !o.busy ? o.last : null;
     return h("div", { class: "card app updrow" },
       h("div", { class: "top" }, localIcon({ name: o.name, key: o.key }, 52),
         h("div", { style: "min-width:0;flex:1" }, h("div", { class: "nm" }, plainName(o.name, o.installed)),
@@ -1078,7 +1149,6 @@
         h("div", { class: "ntext" }, h("div", { class: "nt" }, title), h("div", { class: "ns" }, sub)), action || null);
     }
     function ico(name) { return h("span", { class: "ico sym" }, icon(name)); }
-    function spinner() { return h("span", { class: "spin", "aria-hidden": "true" }); }
     var a = myAdmin();
     if (a) {
       var left = Math.max(0, Math.ceil((toDate(a.ends_utc) - new Date()) / 60000));
@@ -1095,12 +1165,15 @@
       var running = x.busy || (r && r.status === "approved");
       if (!running) return;
       if (x.wait_close && !x.busy) { items.push(item(appIcon(x, 40), x.name, "Updates when you close it", "", "wait")); return; }
-      items.push(item(appIcon(x, 40), x.name, x.busy === "uninstalling" ? (x.progress || "Uninstalling...") : r && r.status === "approved" && r.job_status !== "sent" && !x.busy ? "Starting soon..." : (x.progress || "Installing..."),
-        spinner()));
+      var stoppable = x.busy !== "uninstalling" && (x.can_cancel || (!x.busy && r && r.status === "approved"));
+      var said = x.busy === "uninstalling" ? (x.progress || "Uninstalling...") : r && r.status === "approved" && r.job_status !== "sent" && !x.busy ? "Starting soon..." : (x.progress || "Installing...");
+      items.push(item(appIcon(x, 40), x.name, progressBox(said, null, x.name, ""),
+        stoppable ? cancelBtn({ app_id: x.id }, x.name, x.busy ? x.progress : "") : null));
     });
     othersList().forEach(function (o) {
       if (!o.busy) return;
-      items.push(item(localIcon({ name: o.name, key: o.key }, 40), plainName(o.name, o.installed), o.progress || "Updating...", spinner()));
+      items.push(item(localIcon({ name: o.name, key: o.key }, 40), plainName(o.name, o.installed), progressBox(o.progress || "Updating...", null, plainName(o.name, o.installed), ""),
+        o.can_cancel ? cancelBtn({ winget_id: o.id, mine: !!o.mine }, plainName(o.name, o.installed), o.progress) : null));
     });
     var ups = updatesList().concat(othersList().filter(function (o) { return !o.busy; }));
     if (ups.length) {
@@ -1149,7 +1222,7 @@
       var key = JSON.stringify([S.appId, !!S.apps, a && [a.name, a.publisher, a.version, a.description, a.category, a.needs_approval,
         a.update, a.installed_version, a.whats_new,
         a.testing, a.installed, a.installed_for, a.busy, a.progress, a.can_uninstall, a.mine_key, a.icon_sha256, a.installs, a.file_size,
-        a.for_person, a.last && [a.last.id, a.last.ok], a.wait_close], rowsFor(S.appId).map(function (r) { return [r.id, r.status, r.job_status, r.ok, r.why, r.retry, r.fixed]; }),
+        a.for_person, a.last && [a.last.id, a.last.ok], a.wait_close, a.can_cancel, a.open], rowsFor(S.appId).map(function (r) { return [r.id, r.status, r.job_status, r.ok, r.why, r.retry, r.fixed]; }),
         reqRulesKey(), Object.keys(S.mineBusy), S.appReqAll]);
       if (key === S.key) return;
       S.key = key;
@@ -1284,21 +1357,21 @@
     if (a.busy === "uninstalling") {
       right = spin("Uninstalling...");
     } else if (a.busy === "installing") {
-      right = spin(a.progress || "Installing...");
+      right = progressBox(a.progress || "Installing...", a.can_cancel ? { app_id: a.id } : null, a.name, a.progress);
     } else if (r && r.status === "waiting") {
       right = h("span", { class: "state wait" }, "Waiting for IT",
         h("button", { type: "button", class: "btn quiet small", onclick: function () { cancelRequest(r, a.name); } }, "Cancel"));
     } else if (a.wait_close && a.installed === true) {
-      right = waitState(a.wait_close, a.name);
+      right = waitState(a.wait_close, a.name, a.can_cancel ? { app_id: a.id } : null);
     } else if (r && r.status === "approved") {
-      right = spin(r.job_status === "sent" ? "Installing..." : "Starting soon...");
+      right = progressBox(r.job_status === "sent" ? "Installing..." : "Starting soon...", { app_id: a.id }, a.name, "");
     } else if (a.installed === true && a.update && !(lastUn && !lastUn.ok)) {
       right = h("span", { class: "state" }, h("button", { type: "button", class: "btn primary small", onclick: function () { askUpdate([a]); } },
         big ? "Update to " + newVersion(a) : "Update"));
     } else if (a.installed === true) {
       right = lastUn && !lastUn.ok
         ? h("span", { class: "state bad", title: forPerson(lastUn.message, a.name) }, "Not uninstalled", unBtn("Try again"))
-        : h("span", { class: "state ok" }, icon("check"), "Installed", unBtn());
+        : h("span", { class: "state ok" }, icon("check"), "Installed", a.open ? openBtn({ app_id: a.id }, a.name, big) : null, unBtn());
     } else if (a.installed !== false && r && r.status === "done" && r.ok) {
       // the agent has not read the installed apps yet: the last request says it
       right = h("span", { class: "state ok" }, icon("check"), "Installed");
@@ -1457,7 +1530,7 @@
       if (!instList) return;
       // drawn again only when something it shows changed (the status comes every 5 seconds)
       var key = JSON.stringify([S.instTab, S.iq, S.installed, S.installedErr, S.library, S.libraryErr, S.appsErr, Object.keys(S.mineBusy),
-        (S.apps || []).map(function (a) { return [a.id, a.installed, a.installed_for, a.busy, a.progress, a.update, a.icon_sha256, a.can_uninstall, a.mine_key, a.last && [a.last.id, a.last.ok], a.wait_close]; }),
+        (S.apps || []).map(function (a) { return [a.id, a.installed, a.installed_for, a.busy, a.progress, a.update, a.icon_sha256, a.can_uninstall, a.mine_key, a.last && [a.last.id, a.last.ok], a.wait_close, a.can_cancel, a.open]; }),
         (S.rows || []).map(function (r) { return [r.id, r.status, r.job_status, r.ok]; })]);
       if (key === S.key) return;
       S.key = key;
@@ -1559,6 +1632,9 @@
       right = h("span", { class: "state" + (said ? " bad" : "") }, said,
         btn("Ask IT to uninstall", function () { askItToUninstall(a); },
           a.protected ? "IT keeps this app on the laptops. Ask IT if you need it removed." : ""));
+    }
+    if (!store && a.open && a.action !== "store" && !a.busy && !S.mineBusy[a.key]) {
+      right = h("span", { class: "state" }, openBtn({ key: a.key }, a.name, false), right);
     }
     var ic = store && store.icon_sha256 ? appIcon(store, 52) : localIcon(a, 52);
     if (store || a.action === "store") where = a.scope === "user" ? "IO Store app, only for you" : "IO Store app, for everyone";
@@ -2023,8 +2099,8 @@
   }
   // what an update row shows on the right: updating, waiting for the app to close, or the button
   function updRight(a, idle) {
-    if (a.busy) return h("span", { class: "state" }, h("span", { class: "spin", "aria-hidden": "true" }), a.progress || "Updating...");
-    if (a.wait_close) return waitState(a.wait_close, a.name);
+    if (a.busy) return progressBox(a.progress || "Updating...", a.can_cancel ? { app_id: a.id } : null, a.name, a.progress);
+    if (a.wait_close) return waitState(a.wait_close, a.name, a.can_cancel ? { app_id: a.id } : null);
     return idle();
   }
   PAGES.updates = {
@@ -2046,7 +2122,7 @@
         call("notifications").then(function (r) { if (r && r.ok) { S.notify = r; S.key = ""; updatePage(); } });
       }
       var key = JSON.stringify([!!S.apps, S.appsErr, st, othersRule(), others, recent, S.notify, S.settings && S.settings.held, list.map(function (a) {
-        return [a.id, newVersion(a), a.installed_version, a.update, a.update_auto, a.update_when, a.update_stopped, a.busy, a.progress, a.whats_new, a.icon_sha256, (rowsFor(a.id)[0] || {}).status, a.wait_close];
+        return [a.id, newVersion(a), a.installed_version, a.update, a.update_auto, a.update_when, a.update_stopped, a.busy, a.progress, a.whats_new, a.icon_sha256, (rowsFor(a.id)[0] || {}).status, a.wait_close, a.can_cancel];
       })]);
       if (key === S.key) return;
       S.key = key;
@@ -2613,7 +2689,8 @@
         if (e.key === "Escape" && gs.value) { gs.value = ""; gs.dispatchEvent(new Event("input")); }
       });
       document.addEventListener("keydown", function (e) {
-        if ((e.ctrlKey || e.metaKey) && (e.key === "k" || e.key === "K")) { e.preventDefault(); gs.focus(); gs.select(); }
+        // Ctrl+E goes to the search box (rc.40; it was Ctrl+K), as in File Explorer
+        if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && (e.key === "e" || e.key === "E")) { e.preventDefault(); gs.focus(); gs.select(); }
       });
       document.addEventListener("contextmenu", function (e) {
         if (!e.target.closest("input, textarea")) e.preventDefault();
