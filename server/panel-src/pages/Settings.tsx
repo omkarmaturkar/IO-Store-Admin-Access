@@ -558,11 +558,36 @@ function PasswordAlert({ s }: { s: Settings }) {
   );
 }
 
+function KnownAccounts({ s }: { s: Settings }) {
+  const ka = s.known_accounts || { names: [], max: 10 };
+  const [names, setNames] = useState<string[]>(ka.names);
+  const [text, setText] = useState(ka.names.join("\n"));
+  return (
+    <Card title="Known IT accounts on the laptops" intro={"Local accounts that IT itself manages on the laptops, such as Admin " +
+      "(Intune's local administrator, its password kept by LAPS). When Intune creates one of these or adds it to Administrators, it is " +
+      "kept in the activity log as information, not as a red alert. During someone's admin time it is still a red alert, and so is any " +
+      "other name."}>
+      <dl className="kv"><dt>Known now</dt><dd>{names.length ? names.join(", ") : <span className="muted">None</span>}</dd></dl>
+      <SaveForm run={() => api<{ names: string[]; resolved: number }>("POST", "/api/admin/settings/known-accounts",
+        { names: text }).then((d) => {
+        setNames(d.names); setText(d.names.join("\n"));
+        toast(d.resolved ? "Saved. " + d.resolved + " open alert(s) about these accounts resolved" : "Saved");
+      })}>{(saving) => <>
+        <Field label="Account names" hint={"One per line, only the name (Admin, not IOTPL429PC429\\Admin). At most " + ka.max + "."}>
+          <Area rows={3} maxLength={300} spellCheck="false" value={text} onChange={setText} />
+        </Field>
+        <Buttons><button type="submit" className="btn primary" disabled={saving}>Save</button></Buttons>
+      </>}</SaveForm>
+    </Card>
+  );
+}
+
 function Security({ s, owner }: { s: Settings | null; owner: boolean }) {
   const [out, setOut] = useState<{ text: string; ok: boolean } | null>(null);
   return <>
     <GoLiveChecks owner={owner} />
     {owner && s ? <PasswordAlert s={s} /> : null}
+    {owner && s ? <KnownAccounts s={s} /> : null}
     <Card title="Activity log check" intro={"Checks that no row of the activity log was changed or deleted. Each row is " +
       "chained to the one before it, so any change breaks the chain."}>
       <Buttons><ActButton className="btn" label="Check the activity log" run={() => api<{ ok: boolean; checked: number; problem?: string }>("GET", "/api/admin/events/verify").then((r) => {

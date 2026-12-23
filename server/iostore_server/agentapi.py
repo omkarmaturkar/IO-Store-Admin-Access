@@ -27,7 +27,7 @@ from datetime import timedelta
 from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 
-from . import admintime, adminwatch, approvals, audit, retention, enroll, laptopprefs, live, otherapps, otherupdates, policy, requestrules, updates
+from . import admintime, adminwatch, approvals, audit, retention, enroll, knownaccts, laptopprefs, live, otherapps, otherupdates, policy, requestrules, updates
 from .db import ISO, Database, now_utc, parse_utc
 
 log = logging.getLogger("iostore.agentapi")
@@ -345,6 +345,7 @@ def heartbeat(db: Database, device: dict, data: dict, address: str, org: str = "
     user = data.get("user") if isinstance(data.get("user"), dict) else None
     now = now_utc()
     to_log: list[tuple] = []       # (type, summary, severity, details, teams)
+    known = knownaccts.names_cached(db)     # IT's own local accounts (Settings, Security, Known IT accounts)
 
     with db.tx() as c:
         dev = dict(c.execute("SELECT * FROM devices WHERE id=?", (device["id"],)).fetchone())
@@ -393,6 +394,8 @@ def heartbeat(db: Database, device: dict, data: dict, address: str, org: str = "
                 name = _short(m.get("name"), 200) or sid
                 if _is_builtin_admin(sid):
                     continue
+                if knownaccts.is_known_member(known, name, sid, dev["name"]):
+                    continue                # IT's own account: not an extra admin
                 if sid not in base or (user_sid and sid == user_sid):
                     extra.append(name)
             health["extra_admins"] = extra
@@ -400,7 +403,8 @@ def heartbeat(db: Database, device: dict, data: dict, address: str, org: str = "
             base = set(baseline.get("accounts", []))
             health["local_accounts_new"] = [
                 _short(a.get("name") if isinstance(a, dict) else a, 100) for a in accounts
-                if _short(a.get("name") if isinstance(a, dict) else a, 100).lower() not in base]
+                if _short(a.get("name") if isinstance(a, dict) else a, 100).lower() not in base
+                and _short(a.get("name") if isinstance(a, dict) else a, 100).lower() not in known]
         health["signed_in"] = signed_in
         health["reported_utc"] = now
 
@@ -634,6 +638,7 @@ def agent_events(db: Database, device: dict, data: dict, org: str = "Info Origin
         raise AgentError(413, f"Send at most {MAX_EVENTS_PER_CALL} events at a time.", "too_large")
     now = parse_utc(now_utc())
     saved = skipped = 0
+    known = knownaccts.names_cached(db)     # IT's own local accounts (Settings, Security, Known IT accounts)
     for ev in items:
         if not isinstance(ev, dict):
             skipped += 1
@@ -663,12 +668,17 @@ def agent_events(db: Database, device: dict, data: dict, org: str = "Info Origin
         details.pop("hidden", None)                 # only the server decides what is hidden (below)
         details.pop("iostore_own", None)
         details.pop("risky", None)
+        details.pop("known_it_account", None)
         hidden = hidden_reason(type_, details)
         if hidden:
             details["hidden"] = hidden
         if adminwatch.iostore_own(type_, details):
             details["iostore_own"] = True           # the agent's own second clean-up task
-        sev = "info" if hidden else _severity(type_, details, bool(session))
+        # IT's own local account (Admin of Intune / LAPS): information, not a red alert; never during admin time
+        it_own = "" if session else knownaccts.match(known, type_, details, dev["name"])
+        if it_own:
+            details["known_it_account"] = it_own
+        sev = "info" if hidden or it_own else _severity(type_, details, bool(session))
         if session and adminwatch.risky(type_, details):
             details["risky"] = True
         teams = None

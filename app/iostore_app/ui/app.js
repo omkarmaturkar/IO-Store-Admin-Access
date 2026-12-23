@@ -2677,6 +2677,13 @@
       Array.prototype.forEach.call(document.querySelectorAll(".nv"), function (b) {
         b.addEventListener("click", function () { go(b.getAttribute("data-page")); });
       });
+      // the logo goes to the Store's start (rc.42), like the Microsoft Store: the search is cleared
+      $("brandHome").addEventListener("click", function () {
+        S.q = "";
+        go("store");
+        var main = document.querySelector(".main");
+        if (main && main.scrollTo) main.scrollTo(0, 0);
+      });
       // one search box for every page: on Installed it searches the apps on this laptop, elsewhere the IO Store
       var gs = $("gsearch");
       gs.addEventListener("input", function () {

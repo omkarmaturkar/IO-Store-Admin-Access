@@ -24,6 +24,7 @@ export interface Settings {
     max_to: number; outbox: { sent: number; waiting: number; failed: number; last_error?: string | null } };
   backup: { time: string; keep: number; last_date?: string | null; recent: { name: string; time_local: string; size: number }[] };
   security?: { password_alert: boolean };
+  known_accounts?: { names: string[]; max: number };
   offsite?: { on: boolean; site_url: string; folder: string; keep: number; keep_max: number; key_set: boolean; key_fingerprint: string;
     key_made_utc: string; sealed: boolean; sealed_utc: string; last_ok_utc: string; last_file: string; last_size: number;
     last_error: string; last_try_utc: string; installers: number };

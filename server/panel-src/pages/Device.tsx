@@ -33,7 +33,7 @@ interface DeviceData {
   health?: Health | null; intune?: IntuneInfo | null;
   os_version?: string | null; windows?: string | null; agent_version?: string | null; serial?: string | null;
   admins: { name: string; sid: string; kind: string; flag?: boolean; text: string }[];
-  accounts: { name: string; enabled: boolean; new?: boolean }[];
+  accounts: { name: string; enabled: boolean; new?: boolean; it?: boolean }[];
   store?: { reported?: boolean; rows: StoreRow[]; updates_checked_utc?: string | null; updates_note?: string | null;
     auto?: { auto_updates: boolean; hold_metered: boolean; metered: boolean | null; by: string; utc: string; held: string; held_text: string } };
   other_updates?: { rows?: OtherRow[]; rule?: string };
@@ -376,7 +376,7 @@ export function DevicePage({ did, tab: askedTab }: { did: number; tab?: string }
                 <tbody>{d.accounts.map((a, i) => (
                   <tr key={i}><th scope="row">{a.name}</th>
                     <td>{a.enabled ? <span className="dot">Turned on</span> : <span className="dot off">Turned off</span>}</td>
-                    <td>{a.new ? <span className="dot bad">New</span> : ""}</td></tr>
+                    <td>{a.new ? <span className="dot bad">New</span> : a.it ? <span className="muted">IT's own account</span> : ""}</td></tr>
                 ))}</tbody>
               </table></div>
             )}

@@ -163,6 +163,11 @@ def close_programs(folders: list[str], force: bool = False, log=None, programs=N
         if end(pid):
             ended.append(ntpath.basename(path))
     left = {pid: path for pid, path in programs().items() if in_folders(path, folders)}
+    for _ in range(20):                             # Windows lists an ended program for a moment more (up to 5 s)
+        if not ended or not left:
+            break
+        sleep(0.25)
+        left = {pid: path for pid, path in programs().items() if in_folders(path, folders)}
     return {"closed": sorted(set(gui.values())), "ended": sorted(set(ended)),
             "still_open": sorted({ntpath.basename(p) for p in left.values()})}
 

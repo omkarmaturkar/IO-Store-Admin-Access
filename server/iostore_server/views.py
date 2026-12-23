@@ -11,7 +11,7 @@ import json
 import re
 from collections import Counter
 
-from . import audit, people
+from . import audit, knownaccts, people
 from .db import Database, now_utc
 
 
@@ -166,7 +166,8 @@ def intune_device_detail(db: Database, intune_row_id: int) -> dict | None:
     return row
 
 
-def _member_kind(m: dict, baseline: set, signed_sid: str, extra: set) -> tuple[str, str]:
+def _member_kind(m: dict, baseline: set, signed_sid: str, extra: set, known: set | None = None,
+                 device_name: str = "") -> tuple[str, str]:
     """(kind, words) for one member of the Administrators group."""
     sid, name = m.get("sid", ""), m.get("name", "")
     if sid.startswith("S-1-5-21-") and sid.endswith("-500"):
@@ -175,6 +176,8 @@ def _member_kind(m: dict, baseline: set, signed_sid: str, extra: set) -> tuple[s
         return "entra", "An Entra ID role (Global Administrator or Device Administrator)"
     if signed_sid and sid == signed_sid:
         return "user", "The person using this laptop"
+    if known and knownaccts.is_known_member(known, name, sid, device_name):
+        return "it", "IT's own account (Settings, Security, Known IT accounts)"
     if name in extra or sid not in baseline:
         return "added", "Added after the agent started"
     return "earlier", "Was already there when the agent started"
@@ -194,6 +197,7 @@ def device_detail(db: Database, device_id: int) -> dict | None:
                             "ORDER BY started_utc DESC LIMIT 1", (device_id, now_utc())).fetchone()
     person = {"id": p["id"], "name": p["display_name"], "upn": p["upn"]} if p else None
     row = _device_row(d, person)
+    known = knownaccts.names_cached(db)
     h = people._health(d["health_json"])
     baseline = json.loads(d.get("baseline_json") or "{}")
     signed = h.get("signed_in") if isinstance(h.get("signed_in"), dict) else {}
@@ -201,12 +205,14 @@ def device_detail(db: Database, device_id: int) -> dict | None:
     admins = []
     for m in h.get("admins") or []:
         if isinstance(m, dict):
-            kind, words = _member_kind(m, set(baseline.get("admins", [])), (signed or {}).get("sid", ""), extra)
+            kind, words = _member_kind(m, set(baseline.get("admins", [])), (signed or {}).get("sid", ""), extra,
+                                       known, d.get("name") or "")
             admins.append({"name": m.get("name"), "sid": m.get("sid"), "kind": kind, "text": words,
                            "flag": m.get("name") in extra})
     new_accounts = {a.lower() for a in h.get("local_accounts_new") or []}
     accounts = [{"name": a.get("name"), "enabled": a.get("enabled"),
-                 "new": str(a.get("name", "")).lower() in new_accounts}
+                 "new": str(a.get("name", "")).lower() in new_accounts,
+                 "it": str(a.get("name", "")).lower() in known}
                 for a in h.get("local_accounts") or [] if isinstance(a, dict)]
     row.update({
         "intune": _intune_info(dict(intune)) if intune else None,

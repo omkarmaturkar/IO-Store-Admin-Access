@@ -292,8 +292,9 @@ export function App() {
       <div className="shell">
         <nav className="side" aria-label="Main">
           <div className="sidein">
-            <div className="brand"><img className="night-only" src="/assets/logo-white.png" alt="Info Origin" />
-              <img className="day-only" src="/assets/logo-navy.png" alt="Info Origin" /><span>IO Store + Admin Access</span></div>
+            <a className="brand" href="#/overview" title="Overview" aria-label="IO Store + Admin Access: go to the Overview">
+              <img className="night-only" src="/assets/logo-white.png" alt="" />
+              <img className="day-only" src="/assets/logo-navy.png" alt="" /><span>IO Store + Admin Access</span></a>
             <div className="nav" id="nav">
               {NAV.map((n) => [
                 n.group ? <div key={"g" + n.group} className="navgrp" aria-hidden="true">{n.group}</div> : null,

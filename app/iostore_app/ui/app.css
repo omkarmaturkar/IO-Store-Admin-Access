@@ -92,6 +92,7 @@ svg{width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:1.75;strok
 .shell{display:flex;height:100vh;gap:16px;padding:14px}
 .side{width:236px;flex:none;display:flex;flex-direction:column;gap:6px;padding:18px 12px 14px;border-radius:24px}
 .brand{display:flex;align-items:center;gap:10px;padding:2px 10px 18px;min-width:0}
+button.brand{border:0;background:none;color:inherit;font:inherit;text-align:left;cursor:pointer;border-radius:14px;width:100%}
 .brand img{height:26px;width:auto;max-width:110px;object-fit:contain}
 .brand .name{font-family:var(--disp);font-size:15px;font-weight:600;padding-left:10px;border-left:1px solid var(--line2);white-space:nowrap}
 .nav{display:flex;flex-direction:column;gap:4px}

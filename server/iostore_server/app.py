@@ -33,7 +33,7 @@ from starlette.routing import Mount, Route
 from starlette.staticfiles import StaticFiles
 
 from . import (VERSION, activity, admintime, adminwatch, agentapi, golive, joining, offsite, retention, summary, alertq, alerts, approvals, audit, backup, enroll, graph,
-               iconbank, live, mailer, msauth, otherapps, otherupdates, people, policy, requestrules, sdnotify, security,
+               iconbank, knownaccts, live, mailer, msauth, otherapps, otherupdates, people, policy, requestrules, sdnotify, security,
                selfapproval, selfcheck, store, updates, views)
 from .db import Database
 
@@ -1013,6 +1013,7 @@ def create_app(cfg, db: Database | None = None, start_workers: bool = True) -> S
             "mail": {**(await run_in_threadpool(mailer.get, db)), "outbox": await run_in_threadpool(mailer.outbox_counts, db),
                      "max_to": mailer.MAX_TO, "password_set": bool(cfg.secret(mailer.PASSWORD_SECRET))},
             "security": await run_in_threadpool(golive.rules, db),
+            "known_accounts": {"names": await run_in_threadpool(knownaccts.names, db), "max": knownaccts.MAX_NAMES},
             "offsite": await run_in_threadpool(offsite.view, db, cfg),
             "retention": {"months": await run_in_threadpool(retention.months, db), "min": retention.MIN_MONTHS,
                           "max": retention.MAX_MONTHS, "anchor": await run_in_threadpool(retention.anchor, db)},
@@ -1220,6 +1221,21 @@ def create_app(cfg, db: Database | None = None, start_workers: bool = True) -> S
                                 "Security: a password sign-in is " + ("a red alert" if on else "not an alert"),
                                 actor=actor_of(s), details=new)
         return JSONResponse({"ok": True, "rules": new})
+
+    async def api_set_known_accounts(request: Request):
+        """IT's own local accounts on the laptops (rc.42): information in the activity log, not red alerts."""
+        s = await need(request, roles=("owner",), csrf=True)
+        data = await read_json(request)
+        try:
+            out = await run_in_threadpool(knownaccts.save, db, data.get("names"), actor_of(s))
+        except knownaccts.KnownError as exc:
+            raise ApiError(400, str(exc))
+        names = out["names"]
+        await run_in_threadpool(audit.record, db, "SETTINGS_CHANGED", "Known IT accounts on the laptops: " + (
+            ", ".join(names) if names else "none") + (f" ({out['resolved']} open alert(s) about them resolved)"
+                                                      if out["resolved"] else ""),
+            actor=actor_of(s), details=out)
+        return JSONResponse({"ok": True, **out})
 
     async def api_set_offsite(request: Request):
         s = await need(request, roles=("owner",), csrf=True)
@@ -1850,6 +1866,7 @@ def create_app(cfg, db: Database | None = None, start_workers: bool = True) -> S
         Route("/api/admin/golive", api_golive, methods=["GET"]),
         Route("/api/admin/golive/{key}", api_golive_tick, methods=["POST"]),
         Route("/api/admin/settings/security", api_set_security, methods=["POST"]),
+        Route("/api/admin/settings/known-accounts", api_set_known_accounts, methods=["POST"]),
         Route("/api/admin/settings/offsite", api_set_offsite, methods=["POST"]),
         Route("/api/admin/settings/offsite/key", api_offsite_key, methods=["POST"]),
         Route("/api/admin/settings/offsite/copy", api_offsite_copy, methods=["POST"]),
