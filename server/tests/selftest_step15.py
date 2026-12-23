@@ -476,7 +476,7 @@ def files_part(args) -> None:
           and '("python.exe", "IOStoreAgent.exe", "IO Store Agent")' in bp and "IOStoreAgent.exe does not start" in bp
           and "python\\IOStoreAgent.exe" in wd and "function Get-IOAppExe" in wd
           and "'IOStoreAgent', 'IOStore', 'python', 'pythonw'" in wd and "(Get-IOAppExe $InstallDir)" in wd
-          and "not python.exe; setting it up again' 'OK'" in wd)
+          and "from now on, not python.exe' 'OK'" in wd)
     check("The agent starts the app as IOStore.exe; the app starts its parts with it too",
           'with_name("IOStore.exe")' in read(agent / "agent.py") and '"IOStore.exe"' in read(app / "winbits.py"))
     check("The changed files are plain ASCII",

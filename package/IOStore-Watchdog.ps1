@@ -222,14 +222,43 @@ function Expand-IOPackage([string]$Zip, [string]$Dest) {
     [System.IO.Compression.ZipFile]::ExtractToDirectory($Zip, $Dest)
 }
 
-# Copy a checked, unpacked package over the program folder (the service must be stopped)
+# Copy a checked, unpacked package over the program folder (the service must be stopped). robocopy copies the
+# folder and removes what the package no longer has; then every file is compared with the package's fingerprints
+# and each one that still differs is copied by itself. robocopy decides by size and time, and every file of the
+# package has the same time (2020-01-01): an update from 5.0.0-rc.36 left 910 files of the same size as they were
+# (rc.38 and rc.40 were put back by the install's own check). Returns how many files were copied by themselves.
 function Copy-IOProgram([string]$From, [string]$To) {
     if (-not (Test-Path -LiteralPath $To)) { New-Item -ItemType Directory -Path $To -Force | Out-Null }
-    # /IS /IT: every file is copied, also one changed so that its size and time still look the same
     $r = Invoke-IONative 'robocopy.exe' @($From, $To, '/MIR', '/IS', '/IT', '/R:3', '/W:2', '/NP', '/NFL', '/NDL', '/NJH', '/NJS', '/XJ')
     if ($r.Code -ge 8) { throw ("copying the program failed (robocopy {0}): {1}" -f $r.Code, $r.Text) }
+    $fixed = 0; $shown = 0
+    $list = Join-Path $From 'MANIFEST.sha256'
+    if (Test-Path -LiteralPath $list) {
+        $want = Read-IOManifest $list
+        for ($round = 1; $round -le 3; $round++) {
+            $left = @($want.Keys | Where-Object {
+                $p = [System.IO.Path]::Combine($To, $_)
+                -not [System.IO.File]::Exists($p) -or (Get-IOHash $p) -ne $want[$_] })
+            if ($left.Count -eq 0) { break }
+            foreach ($rel in $left) {
+                $dst = [System.IO.Path]::Combine($To, $rel)
+                $dir = [System.IO.Path]::GetDirectoryName($dst)
+                if (-not [System.IO.Directory]::Exists($dir)) { [System.IO.Directory]::CreateDirectory($dir) | Out-Null }
+                try {
+                    if ([System.IO.File]::Exists($dst)) { [System.IO.File]::SetAttributes($dst, [System.IO.FileAttributes]::Normal) }
+                    [System.IO.File]::Copy([System.IO.Path]::Combine($From, $rel), $dst, $true)
+                    $fixed++
+                } catch {
+                    if ($round -eq 3 -and $shown -lt 5) { Write-IOLog ("{0} could not be copied: {1}" -f $rel, $_.Exception.Message) 'WARN'; $shown++ }
+                }
+            }
+            if ($round -lt 3) { Start-Sleep -Seconds 2 }
+        }
+        if ($fixed) { Write-IOLog ("robocopy (code {0}) left {1} file(s) as they were (same size and time); copied by themselves" -f $r.Code, $fixed) 'INFO' }
+    }
     # the program folder takes the access of C:\Program Files (people may read and run, not change)
     $null = Invoke-IONative 'icacls.exe' @($To, '/reset', '/T', '/C', '/Q')
+    return $fixed
 }
 
 # ------------------------------------------------------------------------------------------------ the service
@@ -323,7 +352,32 @@ function Stop-IOProgram([string]$InstallDir) {
     throw 'IO Store programs are still running and could not be ended'
 }
 
-# Create the service, or put it right. Returns what was done: created, recreated, start_type, restart_on_failure
+# The program of a service changed in place ("sc.exe config <name> binPath= ..."), read back from the registry.
+# The program path has quotes in it, so sc.exe gets its command line exactly as written here (Windows
+# PowerShell 5.1 would pass those quotes on wrongly). No WMI (see above). False when Windows did not take it
+# exactly (the service is then set up again).
+function Set-IOServicePath([string]$Name, [string]$Bin) {
+    $code = -1
+    try {
+        $si = New-Object System.Diagnostics.ProcessStartInfo
+        $si.FileName = Join-Path $env:SystemRoot 'System32\sc.exe'
+        $si.Arguments = ('config {0} binPath= "{1}"' -f $Name, ($Bin -replace '"', '\"'))
+        $si.UseShellExecute = $false
+        $si.CreateNoWindow = $true
+        $si.RedirectStandardOutput = $true
+        $si.RedirectStandardError = $true
+        $pr = [System.Diagnostics.Process]::Start($si)
+        $text = $pr.StandardOutput.ReadToEnd() + $pr.StandardError.ReadToEnd()
+        if (-not $pr.WaitForExit(30000)) { try { $pr.Kill() } catch { }; throw 'sc.exe did not finish within 30 seconds' }
+        $code = $pr.ExitCode
+        if ($code -ne 0) { Write-IOLog ("Windows did not change the service program (sc.exe {0}): {1}" -f $code, (($text -replace '\s+', ' ').Trim())) 'WARN' }
+    } catch { Write-IOLog ("The service program could not be changed: {0}" -f $_.Exception.Message) 'WARN' }
+    if ($code -ne 0) { return $false }
+    $k = Get-ItemProperty -Path ('HKLM:\SYSTEM\CurrentControlSet\Services\' + $Name) -ErrorAction SilentlyContinue
+    return ($k -and [string]$k.ImagePath -eq $Bin)
+}
+
+# Create the service, or put it right. Returns what was done: created, program, recreated, start_type, restart_on_failure
 function Set-IOService([string]$InstallDir) {
     $bin = Get-IOServiceCommand $InstallDir
     $done = New-Object System.Collections.Generic.List[string]
@@ -331,10 +385,20 @@ function Set-IOService([string]$InstallDir) {
     if ($s -and ($s.PathName -ne $bin -or $s.StartName -ne 'LocalSystem')) {
         $older = ('"{0}" -B -m iostore_agent service' -f (Join-Path $InstallDir 'python\python.exe'))
         if ($s.PathName -eq $older -and $s.StartName -eq 'LocalSystem') {
-            Write-IOLog 'The service starts IO Store Agent (IOStoreAgent.exe) from now on, not python.exe; setting it up again' 'OK'
+            # an update from before rc.39: the same service, its program changed in place (nothing is deleted)
+            Stop-IOService 45
+            if (Set-IOServicePath $IOS.Service $bin) {
+                Write-IOLog 'The service starts IO Store Agent (IOStoreAgent.exe) from now on, not python.exe' 'OK'
+                $done.Add('program')
+                $s = Get-IOService
+            } else {
+                Write-IOLog 'The service program could not be changed in place; setting the service up again' 'WARN'
+            }
         } else {
             Write-IOLog ("The service was changed ({0}; {1}); setting it up again" -f $s.PathName, $s.StartName) 'WARN'
         }
+    }
+    if ($s -and ($s.PathName -ne $bin -or $s.StartName -ne 'LocalSystem')) {
         Stop-IOService 45
         $r = Invoke-IONative 'sc.exe' @('delete', $IOS.Service)
         for ($i = 0; $i -lt 20 -and (Get-Service -Name $IOS.Service -ErrorAction SilentlyContinue); $i++) { Start-Sleep -Seconds 1 }
@@ -495,7 +559,7 @@ function Restore-IOProgram($Reg, [string]$Why) {
         if ($bad.Count) { throw ("the package copy does not unpack correctly ({0})" -f $bad[0]) }
         try {
             Stop-IOProgram ([string]$Reg.InstallDir)
-            Copy-IOProgram $stage ([string]$Reg.InstallDir)
+            $null = Copy-IOProgram $stage ([string]$Reg.InstallDir)
         } finally {
             $null = Invoke-IONative 'sc.exe' @('config', $IOS.Service, 'start=', 'auto')
         }

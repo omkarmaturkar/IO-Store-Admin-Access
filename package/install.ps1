@@ -93,7 +93,7 @@ try {
     if ($old) { Write-IOLog ('Updating IO Store {0} to {1}' -f $old.Version, $version) }
     $installDir = $IOS.InstallDir
     Stop-IOProgram $installDir
-    Copy-IOProgram $stage $installDir
+    $null = Copy-IOProgram $stage $installDir       # robocopy, then each file that still differs by itself (rc.41)
     $left = @(Test-IOProgram $installDir $manifest)
     if ($left.Count) { throw ("the program could not be put in place: {0} problem(s), first: {1}" -f $left.Count, $left[0]) }
     Write-IOLog ('Program in {0}' -f $installDir) 'OK'
