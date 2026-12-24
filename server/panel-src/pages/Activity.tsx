@@ -10,7 +10,7 @@ import { useAlive, useNav, usePageRefresh } from "../lib/panel";
 import type { EventRow } from "../lib/types";
 import { ChipGroup, SearchBox, BackButton } from "../lib/ui";
 
-const PERIODS = [{ key: "today", label: "Today" }, { key: "yesterday", label: "Yesterday" },
+export const PERIODS = [{ key: "today", label: "Today" }, { key: "yesterday", label: "Yesterday" },
   { key: "7d", label: "Last 7 days" }, { key: "30d", label: "Last 30 days" }, { key: "custom", label: "Choose dates" }];
 const KINDS = [{ key: "all", label: "All" }, { key: "alerts", label: "Red alerts" }, { key: "warnings", label: "Warnings" },
   { key: "admin", label: "Admin time" }, { key: "apps", label: "Apps" }, { key: "changes", label: "Changes" },
@@ -22,7 +22,7 @@ interface ActState {
 }
 
 /** the period as local days: { from: "2026-12-05", to: "2026-12-11" } (to is included) */
-function periodDays(state: { period: string; from?: string; to?: string }): { from: string; to: string } {
+export function periodDays(state: { period: string; from?: string; to?: string }): { from: string; to: string } {
   const today = new Date();
   const back = (n: number) => { const d = new Date(today); d.setDate(d.getDate() - n); return localDay(d); };
   if (state.period === "today") return { from: localDay(today), to: localDay(today) };

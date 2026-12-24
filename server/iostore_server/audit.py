@@ -340,12 +340,43 @@ def event_public(row) -> dict:
 HIDDEN_SQL = "json_extract(e.details,'$.hidden') IS NOT NULL"     # see agentapi.HIDDEN_RULES
 
 
+# IT accounts' own sign-ins and account changes: only IT owners see them (rc.44: IT activity)
+IT_SIGNIN_TYPES = ("IT_SIGNIN", "IT_SIGNIN_FAILED", "IT_LOCKED", "IT_SIGNOUT", "IT_PASSWORD_SIGNIN")
+IT_PRIVATE_TYPES = IT_SIGNIN_TYPES + ("IT_USER_CREATED", "IT_USER_CHANGED", "IT_PASSWORD_CHANGED")
+
+
+def _like(text: str) -> str:
+    return text.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
+
 def _event_filters(before_seq=None, type_=None, device_id=None, person_id=None, category=None,
                    q=None, since=None, until=None, laptops_only=False, hidden=False,
-                   after_seq=None) -> tuple[list[str], list]:
+                   after_seq=None, it_actors=None, it_who=None, it_kind=None,
+                   private_it=False) -> tuple[list[str], list]:
+    """it_actors: only what IT accounts did (the actor ends with "(<username>)" of one of them), their refused
+    sign-ins and commands on the server; it_who: one IT account only; it_kind: "signins" or "changes";
+    private_it: leave out IT accounts' own sign-ins and account changes (for an IT viewer or approver)."""
     where, args = [], []
     if not hidden:
         where.append("NOT (" + HIDDEN_SQL + ")")
+    if private_it:
+        where.append("e.type NOT IN (" + ",".join("?" for _ in IT_PRIVATE_TYPES) + ")")
+        args.extend(IT_PRIVATE_TYPES)
+    if it_actors is not None:
+        names = [it_who] if it_who else list(it_actors)
+        parts = ["e.actor LIKE ? ESCAPE '\\'" for _ in names]
+        args.extend("% (" + _like(n) + ")" for n in names)
+        if it_who:
+            parts.append("(e.type IN ('IT_SIGNIN_FAILED','IT_LOCKED') AND e.summary LIKE ? ESCAPE '\\')")
+            args.append("%'" + _like(it_who) + "'%")
+        else:
+            parts.append("e.type IN ('IT_SIGNIN_FAILED','IT_LOCKED')")
+            parts.append("e.actor LIKE 'command line%'")
+        where.append("(" + " OR ".join(parts) + ")")
+    if it_kind in ("signins", "changes"):
+        where.append("e.type " + ("IN" if it_kind == "signins" else "NOT IN") + " (" +
+                     ",".join("?" for _ in IT_SIGNIN_TYPES) + ")")
+        args.extend(IT_SIGNIN_TYPES)
     if laptops_only:
         where.append("(e.device_id IS NOT NULL OR e.person_id IS NOT NULL)")
     if category == "alerts":
@@ -392,12 +423,13 @@ def list_events(db: Database, limit: int = 100, before_seq: int | None = None, t
                 device_id: int | None = None, person_id: int | None = None,
                 category: str | None = None, q: str | None = None, since: str | None = None,
                 until: str | None = None, laptops_only: bool = False, hidden: bool = False,
-                after_seq: int | None = None) -> list[dict]:
+                after_seq: int | None = None, it_actors=None, it_who: str | None = None, it_kind: str | None = None,
+                private_it: bool = False) -> list[dict]:
     """Newest first. Hidden events (Windows' own changes) only with hidden=True. after_seq: the page just newer
-    than that event (the "Newer" button of a paged list), still newest first."""
+    than that event (the "Newer" button of a paged list), still newest first. it_*, private_it: _event_filters."""
     limit = max(1, min(int(limit), 500))
     where, args = _event_filters(before_seq, type_, device_id, person_id, category, q, since, until, laptops_only,
-                                 hidden, after_seq)
+                                 hidden, after_seq, it_actors, it_who, it_kind, private_it)
     order = "ASC" if after_seq and not before_seq else "DESC"
     sql = _EVENT_SQL + (" WHERE " + " AND ".join(where) if where else "") + f" ORDER BY e.seq {order} LIMIT ?"
     args.append(limit)

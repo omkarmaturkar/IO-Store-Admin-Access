@@ -18,6 +18,7 @@ import { DevicesPage } from "../pages/Devices";
 import { OverviewPage } from "../pages/Overview";
 import { PersonPage } from "../pages/Person";
 import { SettingsPage } from "../pages/Settings";
+import { ItActivityPage } from "../pages/ItActivity";
 import { StorePage } from "../pages/Store";
 import { UsersPage } from "../pages/Users";
 
@@ -37,7 +38,8 @@ export function parseHash(): Route {
   return { parts: path.split("/").filter(Boolean), params };
 }
 
-const NAV: { group?: string; key: string; href: string; icon: IconName; label: string; count?: "waiting" | "admin" | "alerts" }[] = [
+const NAV: { group?: string; key: string; href: string; icon: IconName; label: string; count?: "waiting" | "admin" | "alerts";
+  owner?: boolean }[] = [
   { group: "Daily work", key: "overview", href: "#/overview", icon: "overview", label: "Overview" },
   { key: "approvals", href: "#/approvals", icon: "inbox", label: "Approvals", count: "waiting" },
   { key: "adminnow", href: "#/users?filter=admin_now", icon: "clock", label: "Admin time now", count: "admin" },
@@ -47,6 +49,7 @@ const NAV: { group?: string; key: string; href: string; icon: IconName; label: s
   { key: "activity", href: "#/activity", icon: "activity", label: "Activity" },
   { group: "IO Store", key: "store", href: "#/store", icon: "store", label: "IO Store" },
   { group: "Setup", key: "settings", href: "#/settings", icon: "changes", label: "Settings" },
+  { key: "itactivity", href: "#/itactivity", icon: "key", label: "IT activity", owner: true },   // IT owners only (rc.44)
 ];
 
 function Page({ route }: { route: Route }) {
@@ -62,6 +65,7 @@ function Page({ route }: { route: Route }) {
   if (name === "approvals") return <ApprovalsPage params={route.params} />;
   if (name === "store") return <StorePage params={route.params} />;
   if (name === "settings") return <SettingsPage section={route.parts[1] || ""} />;
+  if (name === "itactivity") return <ItActivityPage params={route.params} />;
   return <OverviewPage />;
 }
 
@@ -296,7 +300,7 @@ export function App() {
               <img className="night-only" src="/assets/logo-white.png" alt="" />
               <img className="day-only" src="/assets/logo-navy.png" alt="" /><span>IO Store + Admin Access</span></a>
             <div className="nav" id="nav">
-              {NAV.map((n) => [
+              {NAV.filter((n) => !n.owner || (me && me.role === "owner")).map((n) => [
                 n.group ? <div key={"g" + n.group} className="navgrp" aria-hidden="true">{n.group}</div> : null,
                 <a key={n.key} className={"nv" + (nav === n.key ? " on" : "")} href={n.href} data-nav={n.key}
                   aria-current={nav === n.key ? "page" : undefined}>

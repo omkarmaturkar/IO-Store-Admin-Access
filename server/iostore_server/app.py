@@ -33,7 +33,7 @@ from starlette.routing import Mount, Route
 from starlette.staticfiles import StaticFiles
 
 from . import (VERSION, activity, admintime, adminwatch, agentapi, golive, joining, offsite, retention, summary, alertq, alerts, approvals, audit, backup, enroll, graph,
-               iconbank, knownaccts, live, mailer, msauth, otherapps, otherupdates, people, policy, requestrules, sdnotify, security,
+               iconbank, itactivity, knownaccts, live, mailer, msauth, otherapps, otherupdates, people, policy, requestrules, sdnotify, security,
                selfapproval, selfcheck, store, updates, views)
 from .db import Database
 
@@ -917,7 +917,7 @@ def create_app(cfg, db: Database | None = None, start_workers: bool = True) -> S
         return out
 
     async def api_events(request: Request):
-        await need(request)
+        s = await need(request)
         q = request.query_params
         try:
             limit = int(q.get("limit", "100"))
@@ -926,6 +926,8 @@ def create_app(cfg, db: Database | None = None, start_workers: bool = True) -> S
         except ValueError:
             raise ApiError(400, "limit, before and after must be numbers.")
         filters = event_filters(request)
+        if s["role"] != "owner":
+            filters["private_it"] = True          # IT accounts' sign-ins and account changes: IT owners only
         items = await run_in_threadpool(lambda: audit.list_events(db, limit, before, after_seq=after, **filters))
         out = await run_in_threadpool(with_hidden_count, items, before or after,
                                       lambda: audit.count_hidden(db, **filters))
@@ -972,6 +974,8 @@ def create_app(cfg, db: Database | None = None, start_workers: bool = True) -> S
     async def api_events_csv(request: Request):
         s = await need(request)
         filters = event_filters(request)
+        if s["role"] != "owner":
+            filters["private_it"] = True
         rows = await run_in_threadpool(lambda: audit.iter_events(db, **filters))
         out = io.StringIO()
         w = csv.writer(out)
@@ -988,6 +992,53 @@ def create_app(cfg, db: Database | None = None, start_workers: bool = True) -> S
         stamp = datetime.now().strftime("%Y%m%d-%H%M")
         return Response("\ufeff" + out.getvalue(), media_type="text/csv; charset=utf-8",
                         headers={"Content-Disposition": f'attachment; filename="activity-{stamp}.csv"'})
+
+    # ---------------------------------------------------------------- API: IT activity (IT owners only, rc.44)
+    def it_activity_filters(request: Request) -> dict:
+        q = request.query_params
+        for name in ("since", "until"):
+            if q.get(name) and not ISO_RE.match(q[name]):
+                raise ApiError(400, f"{name} must look like 2026-12-31T18:30:00Z.")
+        try:
+            return itactivity.filters(db, (q.get("who") or "")[:64], (q.get("kind") or "all")[:10],
+                                      (q.get("q") or "")[:100], q.get("since") or "", q.get("until") or "")
+        except ValueError as exc:
+            raise ApiError(400, str(exc))
+
+    async def api_it_activity(request: Request):
+        """Who of IT signed in, when and from where, and what each one did in the panel."""
+        await need(request, roles=("owner",))
+        q = request.query_params
+        try:
+            limit = max(1, min(int(q.get("limit", "50")), 200))
+            before = int(q["before"]) if q.get("before") else None
+            after = int(q["after"]) if q.get("after") else None
+        except ValueError:
+            raise ApiError(400, "limit, before and after must be numbers.")
+        flt = it_activity_filters(request)
+        out = await run_in_threadpool(itactivity.page, db, flt, limit, before, after)
+        out["accounts"] = await run_in_threadpool(itactivity.accounts, db)
+        out["signed_in"] = await run_in_threadpool(itactivity.signed_in_now, db, cfg["session_idle_minutes"])
+        return JSONResponse(out)
+
+    async def api_it_activity_csv(request: Request):
+        s = await need(request, roles=("owner",))
+        flt = it_activity_filters(request)
+        rows = await run_in_threadpool(lambda: audit.iter_events(db, **flt))
+        out = io.StringIO()
+        w = csv.writer(out)
+        w.writerow(["Number", "Time (UTC)", "Type", "Severity", "Done by", "What happened", "Laptop", "Person", "Details"])
+        for r in rows:
+            w.writerow([people._csv_cell(x) for x in (
+                r["seq"], r["ts_utc"], audit.TYPE_TEXT.get(r["type"], r["type"]), r["severity"], r["actor"],
+                r["summary"], r["device_name"], r["person_name"], r["details"])])
+        described = ", ".join(f"{k}={v}" for k, v in flt.items() if k != "it_actors") or "everything"
+        await run_in_threadpool(audit.record, db, "LOG_DOWNLOADED",
+                                f"IT activity downloaded as CSV ({len(rows)} rows; {described})"[:400],
+                                actor=actor_of(s), details={"rows": len(rows), "it_activity": True})
+        stamp = datetime.now().strftime("%Y%m%d-%H%M")
+        return Response("\ufeff" + out.getvalue(), media_type="text/csv; charset=utf-8",
+                        headers={"Content-Disposition": f'attachment; filename="it-activity-{stamp}.csv"'})
 
     async def api_events_verify(request: Request):
         s = await need(request, roles=("owner", "approver"))
@@ -1837,6 +1888,8 @@ def create_app(cfg, db: Database | None = None, start_workers: bool = True) -> S
         Route("/api/admin/alerts/action", api_alerts_action, methods=["POST"]),
         Route("/api/admin/alerts/{aid:int}", api_alert, methods=["GET"]),
         Route("/api/admin/events.csv", api_events_csv, methods=["GET"]),
+        Route("/api/admin/it-activity", api_it_activity, methods=["GET"]),
+        Route("/api/admin/it-activity.csv", api_it_activity_csv, methods=["GET"]),
         Route("/api/admin/overview", api_overview, methods=["GET"]),
         Route("/api/admin/devices", api_devices, methods=["GET"]),
         Route("/api/admin/devices/{did:int}", api_device, methods=["GET"]),

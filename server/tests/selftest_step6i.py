@@ -119,7 +119,7 @@ def fake(args) -> int:
           and len(re.findall(r'\{ group: "[^"]+", key: "[a-z]+", href: "#/', shell)) == 4
           and 'className="navgrp"' in shell and "Ctrl K" in shell and 'id="root"' in ph
           and sorted(navs) == sorted(["overview", "approvals", "adminnow", "alerts", "users", "devices", "activity", "store",
-                                      "settings"]), ",".join(navs))
+                                      "settings", "itactivity"]), ",".join(navs))      # IT activity: rc.44, IT owners only
     check("Panel: the search asks people, laptops and IO Store apps, and keyboard keys move in the results",
           "function runSearch(" in shell and "/api/admin/people?q=" in shell and "/api/admin/devices?filter=all&q=" in shell
           and '"ArrowDown"' in shell and "aria-activedescendant" in shell)
