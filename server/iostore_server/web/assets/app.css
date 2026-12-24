@@ -242,6 +242,7 @@ a.brand{color:inherit;text-decoration:none;border-radius:12px;cursor:pointer}
 .dot.off{color:var(--ink3)}
 .dot.off::before{background:transparent;border:1px solid currentColor;box-sizing:border-box}
 .dot.warn{color:var(--warn)}
+.warnlink{color:var(--warn)}
 .dot.warn::before{background:var(--warn)}
 .dot.bad{color:var(--bad)}
 .dot.bad::before{background:var(--bad)}

@@ -94,7 +94,28 @@ def _device_row(d: dict, person: dict | None) -> dict:
 
 
 # --------------------------------------------------------------------------- Devices page
-DEVICE_FILTERS = ("all", "online", "offline", "problems", "admins", "no_agent", "noncompliant", "removed")
+DEVICE_FILTERS = ("all", "online", "offline", "problems", "admins", "older", "no_agent", "noncompliant", "removed")
+_VERSION_RE = re.compile(r"^(\d+)\.(\d+)\.(\d+)(?:-rc\.(\d+))?$")
+
+
+def version_key(v: str) -> tuple | None:
+    """5.0.0-rc.36 < 5.0.0-rc.41 < 5.0.0 < 5.0.1-rc.1; None for anything else (a test agent says 'test')."""
+    m = _VERSION_RE.match(str(v or "").strip())
+    if not m:
+        return None
+    a, b, c, rc = m.groups()
+    return int(a), int(b), int(c), 1 if rc is None else 0, int(rc or 0)
+
+
+def newest_version(rows: list[dict]) -> str:
+    """The newest IO Store version a laptop in use reports (the one the others should get)."""
+    best, key = "", None
+    for r in rows:
+        if r.get("kind") == "agent" and r.get("status") == "active":
+            k = version_key(r.get("agent_version") or "")
+            if k is not None and (key is None or k > key):
+                best, key = r["agent_version"], k
+    return best
 
 
 def _all_devices(c) -> list[dict]:
@@ -111,6 +132,10 @@ def _all_devices(c) -> list[dict]:
     for i in intune:
         if not i["device_id"]:
             rows.append(_intune_row(i, persons.get(i["person_id"])))
+    newest = version_key(newest_version(rows))
+    for row in rows:                                 # an older IO Store than the newest one on a laptop in use
+        k = version_key(row.get("agent_version") or "") if row.get("kind") == "agent" else None
+        row["older"] = bool(newest and k is not None and k < newest)
     return rows
 
 
@@ -126,6 +151,8 @@ def _is(row: dict, f: str) -> bool:
         return live and bool(row["problems"])
     if f == "admins":
         return live and bool(row["extra_admins"])
+    if f == "older":
+        return live and bool(row.get("older"))
     if f == "no_agent":
         return row["kind"] == "intune"
     if f == "noncompliant":
@@ -141,15 +168,18 @@ def devices_list(db: Database, filter_: str = "all", q: str = "", limit: int = 1
     with db.conn() as c:
         rows = _all_devices(c)
     counts = {f: sum(1 for r in rows if _is(r, f)) for f in DEVICE_FILTERS}
+    newest = newest_version(rows)
     rows = [r for r in rows if _is(r, filter_)]
     if q:
         rows = [r for r in rows if q in r["name"].lower() or q in r["model"].lower() or q in r["serial"].lower()
+                or q in (r.get("agent_version") or "").lower()
                 or (r["person"] and (q in r["person"]["name"].lower() or q in r["person"]["upn"].lower()))]
     rows.sort(key=lambda r: (not r["problems"], not r["online"], r["kind"] != "agent", r["name"]))
     total = len(rows)
     limit = max(1, min(int(limit), 500))
     offset = max(0, int(offset))
-    return {"total": total, "offset": offset, "limit": limit, "counts": counts, "rows": rows[offset:offset + limit]}
+    return {"total": total, "offset": offset, "limit": limit, "counts": counts, "newest_version": newest,
+            "rows": rows[offset:offset + limit]}
 
 
 def intune_device_detail(db: Database, intune_row_id: int) -> dict | None:
@@ -270,11 +300,15 @@ def overview(db: Database, graph_settings: dict | None = None) -> dict:
     rows = [r for r in every if _is(r, "all")]          # every laptop, not only the first page of the list
     agents = [r for r in rows if r["kind"] == "agent"]
     versions = Counter(r["agent_version"] or "?" for r in agents)
+    newest = newest_version(rows)
     problem_rows = sorted((r for r in rows if r["problems"]), key=lambda r: (not r["online"], r["name"]))
     g = graph_settings or {}
     return {
         "summary": s, "device_counts": counts,
-        "agent_versions": [{"version": v, "count": n} for v, n in versions.most_common()],
+        "agent_versions": [{"version": v, "count": n, "older": bool(version_key(newest) and version_key(v)
+                                                                     and version_key(v) < version_key(newest))}
+                           for v, n in sorted(versions.items(), key=lambda kv: (version_key(kv[0]) or (-1,), kv[1]),
+                                              reverse=True)],
         "problem_devices": [{"id": r["id"], "name": r["name"], "problems": r["problems"],
                              "person": r["person"]} for r in problem_rows[:OVERVIEW_PROBLEMS]],
         "intune": {"configured": bool(g.get("configured")), "last_sync_utc": g.get("last_sync_utc"),

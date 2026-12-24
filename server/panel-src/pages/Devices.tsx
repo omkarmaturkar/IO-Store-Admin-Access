@@ -11,9 +11,21 @@ interface DeviceRow {
   person?: { id: number; name: string } | null; problems: string[];
   flags: { defender: boolean | null; bitlocker: boolean | null; firewall: boolean | null };
   intune?: IntuneInfo | null; windows?: string | null; last_seen_utc?: string | null;
+  agent_version?: string | null; older?: boolean;
 }
 interface DevicesAnswer extends Paged<DeviceRow> {
-  counts: { all: number; online: number; offline: number; problems: number; admins: number; no_agent: number; noncompliant: number; removed: number };
+  counts: { all: number; online: number; offline: number; problems: number; admins: number; older?: number; no_agent: number;
+    noncompliant: number; removed: number };
+  newest_version?: string;
+}
+
+/** the IO Store version on the laptop (rc.43); an older one than the newest on a laptop in use is marked */
+function VersionCell({ r, newest }: { r: DeviceRow; newest: string }) {
+  if (r.kind === "intune") return <span className="muted">-</span>;
+  if (!r.agent_version) return <span className="muted">Not reported</span>;
+  if (r.older) return <span className="dot warn" title={"Older than " + newest + ": Intune updates it"}>{r.agent_version}
+    <span className="sr">, older than {newest}</span></span>;
+  return <>{r.agent_version}</>;
 }
 
 interface JoinRow {
@@ -100,7 +112,7 @@ export function DevicesPage({ params }: { params: Record<string, string> }) {
       <div className="head"><div><h1>Devices</h1>
         <div className="sub">{c && updatedAt ? plural(c.all, "laptop") + ", " + c.online + " online" +
           (c.no_agent ? ", " + c.no_agent + " without the agent" : "") + ", updated " + hm(updatedAt) : "Loading..."}</div></div>
-        <SearchBox id="dq" label="Search laptops" placeholder="Search laptop, user, model or serial" value={q}
+        <SearchBox id="dq" label="Search laptops" placeholder="Search laptop, user, model, serial or version" value={q}
           onInput={(v) => { setQ(v); setOffset(0); }} /></div>
       {joins.length ? <WaitingToJoin rows={joins} reload={() => { load(true).catch(failed); refreshSummary(true).catch(() => undefined); }} /> : null}
       <div>{c ? (
@@ -108,6 +120,7 @@ export function DevicesPage({ params }: { params: Record<string, string> }) {
           { key: "all", label: "All", count: c.all }, { key: "online", label: "Online", count: c.online },
           { key: "offline", label: "Offline", count: c.offline }, { key: "problems", label: "Health problems", count: c.problems },
           { key: "admins", label: "Extra admins", count: c.admins },
+          { key: "older", label: "Older IO Store", count: c.older || 0 },
           { key: "no_agent", label: "Agent not installed", count: c.no_agent },
           { key: "noncompliant", label: "Not compliant", count: c.noncompliant },
           { key: "removed", label: "Removed", count: c.removed },
@@ -121,7 +134,7 @@ export function DevicesPage({ params }: { params: Record<string, string> }) {
         <table className="t">
           <thead><tr>
             <th scope="col">Laptop</th><th scope="col">User</th><th scope="col">Status</th><th scope="col">Health</th>
-            <th scope="col">Intune</th><th scope="col">Windows</th><th scope="col">Last report</th>
+            <th scope="col">Intune</th><th scope="col">Windows</th><th scope="col">IO Store</th><th scope="col">Last report</th>
           </tr></thead>
           <tbody>{d.rows.map((r) => (
             <tr key={(r.kind || "agent") + r.id}>
@@ -132,6 +145,7 @@ export function DevicesPage({ params }: { params: Record<string, string> }) {
               <td>{r.kind === "intune" ? <span className="muted">Needs the agent</span> : <HealthCell r={r} />}</td>
               <td><ComplianceCell i={r.intune} /></td>
               <td>{r.windows || ""}</td>
+              <td className="nw"><VersionCell r={r} newest={d.newest_version || ""} /></td>
               <td>{r.last_seen_utc ? when(r.last_seen_utc) : <span className="muted">{r.kind === "intune" ? "-" : "Never"}</span>}</td>
             </tr>
           ))}</tbody>

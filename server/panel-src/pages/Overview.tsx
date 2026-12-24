@@ -25,7 +25,7 @@ interface OverviewData {
   device_counts: { all: number; online: number; offline: number; problems: number; admins: number; no_agent: number; noncompliant: number; removed: number };
   problem_devices: { id: number; name: string; person?: { name: string } | null; problems: string[] }[];
   intune: IntuneState;
-  agent_versions: { version: string; count: number }[];
+  agent_versions: { version: string; count: number; older?: boolean }[];
   recent?: EventRow[];
   waiting_join?: number;
 }
@@ -331,7 +331,10 @@ export function OverviewPage() {
               <div className="ovsub"><h3 className="mini">Intune</h3><IntuneStatus i={data.intune} /></div>
               <div className="ovsub"><h3 className="mini">Agent versions</h3>
                 <p className="small">{data.agent_versions.length
-                  ? data.agent_versions.map((v) => v.version + " on " + plural(v.count, "laptop")).join(", ") : "No laptops yet"}</p></div>
+                  ? data.agent_versions.map((v, i) => <span key={v.version}>{i ? ", " : ""}
+                    <a href={"#/devices?q=" + encodeURIComponent(v.version)} className={v.older ? "warnlink" : undefined}
+                      title={"The laptops with IO Store " + v.version}>{v.version}</a>{" on " + plural(v.count, "laptop")}
+                    {v.older ? <span className="sr"> (older)</span> : null}</span>) : "No laptops yet"}</p></div>
             </section>
           ) : null}</div>
         </div>

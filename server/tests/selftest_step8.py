@@ -52,9 +52,22 @@ def _target(base: str, name: str) -> pg.PgTarget:
 
 
 def _run(args: list[str], env: dict | None = None) -> tuple[int, str]:
-    r = subprocess.run([sys.executable, "-m", "iostore_server", *args], cwd=str(SRC), env=env, capture_output=True,
-                       text=True, timeout=600)
-    return r.returncode, (r.stdout + r.stderr)
+    """One command of the server, with no keyboard (stdin closed). A command that does not end in 5 minutes is
+    ended and run once more (the Step 9.6 run on the build PC: demo-data did not end in 10 minutes once, then the
+    whole test stopped); a second one that does not end is a failure with what it printed, not a stopped test."""
+    cmd = [sys.executable, "-m", "iostore_server", *args]
+    for attempt in (1, 2):
+        try:
+            r = subprocess.run(cmd, cwd=str(SRC), env=env, capture_output=True, text=True, timeout=300,
+                               stdin=subprocess.DEVNULL)
+            return r.returncode, (r.stdout + r.stderr)
+        except subprocess.TimeoutExpired as exc:
+            said = ((exc.stdout or b"") + (exc.stderr or b"")) if isinstance(exc.stdout, bytes) else \
+                ((exc.stdout or "") + (exc.stderr or ""))
+            said = said.decode("utf-8", "replace") if isinstance(said, bytes) else said
+            print(f"      {' '.join(args[:1])}: no answer in 5 minutes (try {attempt} of 2); it was ended"
+                  + (f": {said.strip()[-200:]}" if said.strip() else ""))
+    return 124, f"FAIL {' '.join(args[:1])} did not end in 5 minutes, twice"
 
 
 def _sqlite_demo(folder: Path) -> None:
