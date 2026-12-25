@@ -14,6 +14,9 @@ The laptop part does it all in a folder of its own under %TEMP% (IO Store itself
    one file only in the old one, one only in the new one, one with another size);
  - the old one installed, then the new one over it: every file is the new one, nothing old is left;
  - robocopy alone, the way rc.40 copied: how many files it leaves (shown, so the cause is seen on this PC);
+ - files in use (rc.46): programs that run from the folder (pretend ones: copies of ping.exe) are ended again,
+   a file another program holds open is moved aside and replaced, and goes once nothing holds it; Windows'
+   Restart Manager names the program that holds a file;
  - the way back: the old one over the new one;
  - the service of an older IO Store (python.exe) changed to IOStoreAgent.exe in place, in a folder with a space
    in its name, on a test service of its own (IOStoreSelfTest17, never started, removed at the end).
@@ -52,6 +55,15 @@ function Note([string]$Name, [bool]$Ok, [string]$Detail = '') {
 }
 function Save { [System.IO.File]::WriteAllText($Out, (ConvertTo-Json -InputObject $res.ToArray() -Depth 3)) }
 try {
+    # IO Store's own programs that run now (the app the agent started for you): can this administrator's
+    # PowerShell see their file, before and after the right to look at any program is turned on (rc.46)?
+    $own = @(Get-Process -Name 'IOStore', 'IOStoreAgent' -ErrorAction SilentlyContinue)
+    $before = @($own | Where-Object { $x = $null; try { $x = $_.Path } catch { }; [bool]$x }).Count
+    $win = Initialize-IOWin
+    $after = @($own | Where-Object { $x = $null; try { $x = $_.Path } catch { }; if (-not $x) { try { $x = [IOStoreWin]::ImagePath($_.Id) } catch { } }; [bool]$x }).Count
+    $seenOwn = @(Get-IORunning (Join-Path $env:ProgramFiles 'IO Store')).Count
+    Note "The install turns on the administrator's right to see and end any program, and sees IO Store's own programs that run now" ($win -and $after -eq $own.Count -and $seenOwn -ge $own.Count) ("{0} running; their file readable before: {1}, after: {2}; found as IO Store's: {3}" -f $own.Count, $before, $after, $seenOwn)
+
     $stOld = Join-Path $Work 'stage-old'
     $stNew = Join-Path $Work 'stage-new'
     Expand-IOPackage $OldZip $stOld
@@ -83,6 +95,39 @@ try {
     $log = ''
     if (Test-Path -LiteralPath $script:IOLogFile) { $log = [System.IO.File]::ReadAllText($script:IOLogFile) }
     Note 'The install log says what robocopy left' (($fixed -eq 0) -or ($log -match 'copied by themselves')) ((($log -split "`n") | Where-Object { $_ -match 'robocopy' } | Select-Object -First 1))
+
+    # files in use (rc.46; rc.44 on the build PC: IOStore.exe in use, the update went back): a program of the
+    # folder that runs (it is ended again), and a file another program holds open (moved aside and replaced)
+    $use = Join-Path $Work 'In use\IO Store'
+    $null = Copy-IOProgram $stOld $use
+    $hold = @()
+    try {
+        $h1 = Join-Path $use 'python\Holder.exe'
+        if (Test-Path -LiteralPath $h1) {
+            $hold += Start-Process -FilePath $h1 -ArgumentList @('-n', '120', '127.0.0.1') -WindowStyle Hidden -PassThru
+            $hold += Start-Process -FilePath (Join-Path $use 'python\Holder2.exe') -ArgumentList @('-n', '120', '127.0.0.1') -WindowStyle Hidden -PassThru
+        }
+        $held = Join-Path $use 'app\iostore_app\window.py'
+        $cmd = "`$f = [System.IO.File]::Open('" + $held + "', 'Open', 'Read', 'Read, Delete'); Start-Sleep -Seconds 120"
+        $hp = Start-Process -FilePath (Join-Path $PSHOME 'powershell.exe') -ArgumentList @('-NoProfile', '-Command', $cmd) -WindowStyle Hidden -PassThru
+        $hold += $hp
+        $seen = @()
+        for ($i = 0; $i -lt 40 -and -not ($seen -contains $hp.Id); $i++) { Start-Sleep -Milliseconds 250; $seen = @(Get-IOFileHolders $held) }
+        Note "Windows' Restart Manager tells which program holds a file (the log names it when a file can't be replaced)" ($seen -contains $hp.Id) ("holders: {0}; the test's holder: {1}" -f ($seen -join ', '), $hp.Id)
+        $fx = Copy-IOProgram $stNew $use
+        $left = @(Test-IOProgram $use $mNew)
+        $log = ''
+        if (Test-Path -LiteralPath $script:IOLogFile) { $log = [System.IO.File]::ReadAllText($script:IOLogFile) }
+        $ran = @($hold | Where-Object { $_.Id -ne $hp.Id })
+        Note 'An update while programs of the folder run (as IOStore.exe did on the build PC) and a file is held open: the programs are ended again, the held file is moved aside and replaced; robocopy failing on them does not stop it' ($left.Count -eq 0 -and ($ran.Count -eq 0 -or $log -match 'started again during the update') -and $log -match 'moved aside') ($(if ($left.Count) { "{0} problem(s), first: {1}" -f $left.Count, $left[0] } else { "{0} copied by themselves; {1}" -f $fx, ((($log -split "`n") | Where-Object { $_ -match 'moved aside|started again' }) -join ' | ') }))
+        try { $hp.Kill() } catch { }
+        $null = $hp.WaitForExit(10000)
+        $gone = Remove-IOOld $use
+        $olds = @([System.IO.Directory]::GetFiles($use, '*.ioold', [System.IO.SearchOption]::AllDirectories))
+        Note 'The older file moved aside goes once nothing holds it (the next update or repair removes it)' ($gone -eq 0 -and $olds.Count -eq 0) ("left: {0}" -f $olds.Count)
+    } finally {
+        foreach ($p in $hold) { try { if (-not $p.HasExited) { $p.Kill() } } catch { } }
+    }
 
     # the way back (what happens when an update fails later)
     $null = Copy-IOProgram $stOld $inst
@@ -155,6 +200,12 @@ def packages(work: Path) -> tuple[Path, Path]:
     new["app\\added.py"] = b"# only in the new version\n"
     for rel in ("python\\python.exe", "package.json"):
         old[rel] = new[rel] = f"{rel} that does not change\n".encode("ascii")
+    ping = Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32" / "PING.EXE"
+    if ping.is_file():                       # programs that run from the folder during the in-use test
+        exe = ping.read_bytes()
+        old["python\\Holder.exe"] = old["python\\Holder2.exe"] = exe
+        new["python\\Holder.exe"] = exe[:-1] + bytes([exe[-1] ^ 1])      # the same size, another content
+        new["python\\Holder2.exe"] = exe + b"\0" * 512                    # another size
     a, b = work / "IOStore-old.zip", work / "IOStore-new.zip"
     make_zip(a, old)
     make_zip(b, new)
@@ -201,10 +252,18 @@ def files_part(args) -> None:
     i = wd.find("function Copy-IOProgram(")
     copy = wd[i:wd.find("\n}\n", i)] if i >= 0 else ""
     check("The copy compares every file with the package's fingerprints after robocopy",
-          "Read-IOManifest $list" in copy and "Get-IOHash $p" in copy and "[System.IO.File]::Copy(" in copy)
+          "Read-IOManifest $list" in copy and "Get-IOHash $p" in copy and "Set-IOFile (" in copy
+          and "[System.IO.File]::Copy($Src, $Dst, $true)" in wd)
     check("A file that still differs is tried 3 times (a read-only one too)", "FileAttributes]::Normal" in copy
           and "$round -le 3" in copy)
     check("The install log says how many files robocopy left", "copied by themselves" in copy)
+    k = wd.find("function Set-IOFile(")
+    sf = wd[k:wd.find("\n}\n", k)] if k >= 0 else ""
+    check("A file in use is moved aside and replaced (rc.46); robocopy failing does not stop the copy; the folder's "
+          "programs of any name are ended again; older files moved aside are left out of the check and removed later",
+          "[System.IO.File]::Move($Dst, $old)" in sf and "'/XF', '*.ioold'" in copy and "Stop-IORunning $To" in copy
+          and "Remove-IOOld $To" in copy and "|\\.ioold$)'" in wd and "function Get-IOFileHolders(" in wd
+          and "RmGetList" in wd and "Stop-IORunning $InstallDir" in wd)
     check("The install and the way back use the same copy",
           "$null = Copy-IOProgram $stage $installDir" in ins and "$null = Copy-IOProgram $stage ([string]$Reg.InstallDir)" in wd)
     j = wd.find("function Set-IOServicePath(")

@@ -55,7 +55,8 @@ $IOS = @{
 # checked every 5 minutes (the rest every 6 hours): Python, the search path, the agent, the app, package.json
 $IOQuickFiles = '^(python\\[^\\]+\.(exe|dll|_pth)|package\.json|agent\\iostore_agent\\[^\\]+\.py|app\\IOStore\.pyw|app\\iostore_app\\[^\\]+\.py|watchdog\\IOStore-Watchdog\.ps1)$'
 # files a running Python may add by itself: never a problem
-$IOIgnoreExtra = '(\\__pycache__\\|\\win32com\\gen_py\\|^MANIFEST\.sha256$)'
+# not program files: Python's caches, pywin32's, the fingerprints, and an older file moved aside while in use (rc.46)
+$IOIgnoreExtra = '(\\__pycache__\\|\\win32com\\gen_py\\|^MANIFEST\.sha256$|\.ioold$)'
 $IOTimeFormat = "yyyy-MM-dd'T'HH:mm:ss'Z'"
 
 if (-not (Get-Variable -Name IOLogFile -Scope Script -ErrorAction SilentlyContinue)) { $script:IOLogFile = $null }
@@ -222,17 +223,186 @@ function Expand-IOPackage([string]$Zip, [string]$Dest) {
     [System.IO.Compression.ZipFile]::ExtractToDirectory($Zip, $Dest)
 }
 
+# Windows calls the install, the watchdog and the self-test need beyond PowerShell (compiled once, on demand):
+#  - Holders: which programs hold a file open (Windows' Restart Manager, the way Windows Update finds them);
+#  - EnableDebug: the administrator's right to look at and end any program (SeDebugPrivilege). Intune runs as
+#    SYSTEM, which has it on; an administrator's PowerShell has it off, and then an IO Store app that the agent
+#    started for the person can't be read or ended (rc.44 by hand on the build PC: IOStore.exe stayed in use);
+#  - ImagePath: a program's file with the least right Windows asks for (when .NET can't read it).
+function Initialize-IOWin {
+    if ('IOStoreWin' -as [type]) { return $true }
+    try {
+        # the C# text line by line (no here-string: the step runner carries this file inside one)
+        $cs = @(
+            'using System;',
+            'using System.Collections.Generic;',
+            'using System.Runtime.InteropServices;',
+            'using System.Text;',
+            'public static class IOStoreWin {',
+            '    [StructLayout(LayoutKind.Sequential)]',
+            '    struct RM_UNIQUE_PROCESS { public int dwProcessId; public System.Runtime.InteropServices.ComTypes.FILETIME ProcessStartTime; }',
+            '    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]',
+            '    struct RM_PROCESS_INFO {',
+            '        public RM_UNIQUE_PROCESS Process;',
+            '        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 256)] public string strAppName;',
+            '        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 64)] public string strServiceShortName;',
+            '        public int ApplicationType; public uint AppStatus; public uint TSSessionId;',
+            '        [MarshalAs(UnmanagedType.Bool)] public bool bRestartable;',
+            '    }',
+            '    [DllImport("rstrtmgr.dll", CharSet = CharSet.Unicode)] static extern int RmStartSession(out uint h, int flags, string key);',
+            '    [DllImport("rstrtmgr.dll")] static extern int RmEndSession(uint h);',
+            '    [DllImport("rstrtmgr.dll", CharSet = CharSet.Unicode)]',
+            '    static extern int RmRegisterResources(uint h, uint nFiles, string[] files, uint nApps, RM_UNIQUE_PROCESS[] apps, uint nServices, string[] services);',
+            '    [DllImport("rstrtmgr.dll")]',
+            '    static extern int RmGetList(uint h, out uint needed, ref uint count, [In, Out] RM_PROCESS_INFO[] info, ref uint reasons);',
+            '    public static int[] Holders(string path) {',
+            '        var list = new List<int>();',
+            '        uint h;',
+            '        if (RmStartSession(out h, 0, Guid.NewGuid().ToString("N")) != 0) return list.ToArray();',
+            '        try {',
+            '            if (RmRegisterResources(h, 1, new string[] { path }, 0, null, 0, null) != 0) return list.ToArray();',
+            '            uint needed = 0, count = 0, reasons = 0;',
+            '            int r = RmGetList(h, out needed, ref count, null, ref reasons);',
+            '            if (r == 234 && needed > 0) {',
+            '                var info = new RM_PROCESS_INFO[needed];',
+            '                count = needed;',
+            '                if (RmGetList(h, out needed, ref count, info, ref reasons) == 0)',
+            '                    for (int i = 0; i < count; i++) list.Add(info[i].Process.dwProcessId);',
+            '            }',
+            '        } finally { RmEndSession(h); }',
+            '        return list.ToArray();',
+            '    }',
+            '',
+            '    [StructLayout(LayoutKind.Sequential, Pack = 1)]',
+            '    struct TOKEN_PRIVILEGES { public int Count; public long Luid; public int Attributes; }',
+            '    [DllImport("advapi32.dll", SetLastError = true)] static extern bool OpenProcessToken(IntPtr process, int access, out IntPtr token);',
+            '    [DllImport("advapi32.dll", SetLastError = true, CharSet = CharSet.Unicode)] static extern bool LookupPrivilegeValue(string host, string name, out long luid);',
+            '    [DllImport("advapi32.dll", SetLastError = true)]',
+            '    static extern bool AdjustTokenPrivileges(IntPtr token, bool disableAll, ref TOKEN_PRIVILEGES state, int len, IntPtr prev, IntPtr retLen);',
+            '    [DllImport("kernel32.dll")] static extern IntPtr GetCurrentProcess();',
+            '    [DllImport("kernel32.dll", SetLastError = true)] static extern bool CloseHandle(IntPtr h);',
+            '    public static bool EnableDebug() {',
+            '        IntPtr token;',
+            '        if (!OpenProcessToken(GetCurrentProcess(), 0x0020 | 0x0008, out token)) return false;',
+            '        try {',
+            '            var tp = new TOKEN_PRIVILEGES { Count = 1, Attributes = 2 };',
+            '            if (!LookupPrivilegeValue(null, "SeDebugPrivilege", out tp.Luid)) return false;',
+            '            if (!AdjustTokenPrivileges(token, false, ref tp, 0, IntPtr.Zero, IntPtr.Zero)) return false;',
+            '            return Marshal.GetLastWin32Error() == 0;',
+            '        } finally { CloseHandle(token); }',
+            '    }',
+            '',
+            '    [DllImport("kernel32.dll", SetLastError = true)] static extern IntPtr OpenProcess(int access, bool inherit, int pid);',
+            '    [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]',
+            '    static extern bool QueryFullProcessImageName(IntPtr h, int flags, StringBuilder name, ref int size);',
+            '    public static string ImagePath(int pid) {',
+            '        IntPtr h = OpenProcess(0x1000, false, pid);',
+            '        if (h == IntPtr.Zero) return null;',
+            '        try {',
+            '            var sb = new StringBuilder(1024);',
+            '            int size = sb.Capacity;',
+            '            return QueryFullProcessImageName(h, 0, sb, ref size) ? sb.ToString(0, size) : null;',
+            '        } finally { CloseHandle(h); }',
+            '    }',
+            '}'
+        ) -join "`n"
+        Add-Type -TypeDefinition $cs
+        $null = [IOStoreWin]::EnableDebug()
+        return $true
+    } catch { return $false }
+}
+
+# Which programs hold a file open: their process ids, or none when it can't be told (only for the log)
+function Get-IOFileHolders([string]$Path) {
+    if (-not (Initialize-IOWin)) { return @() }
+    try { return @([IOStoreWin]::Holders($Path)) } catch { return @() }
+}
+
+function Get-IOHolderText([string]$Path) {
+    $ids = @(Get-IOFileHolders $Path)
+    if ($ids.Count -eq 0) { return '' }
+    $names = foreach ($id in $ids) {
+        $p = Get-Process -Id $id -ErrorAction SilentlyContinue
+        if ($p) { '{0} (process {1})' -f $p.ProcessName, $id } else { 'process {0}' -f $id }
+    }
+    return '; held by ' + ($names -join ', ')
+}
+
+# The programs (any name) that run from the program folder, found without WMI. With the administrator's right to
+# look at any program on (Initialize-IOWin); for the program folder under Program Files, a program whose file
+# still can't be read is IO Store's own when it has IO Store's own name (IOStoreAgent.exe, IOStore.exe).
+function Get-IORunning([string]$Dir) {
+    $win = Initialize-IOWin
+    $prefix = $Dir.TrimEnd('\') + '\'
+    $names = $prefix.StartsWith(($env:ProgramFiles.TrimEnd('\') + '\'), [System.StringComparison]::OrdinalIgnoreCase)
+    return @(Get-Process -ErrorAction SilentlyContinue | Where-Object {
+        $path = $null
+        try { $path = $_.Path } catch { }
+        if (-not $path -and $win) { try { $path = [IOStoreWin]::ImagePath($_.Id) } catch { } }
+        if ($path) { $path.StartsWith($prefix, [System.StringComparison]::OrdinalIgnoreCase) }
+        else { $names -and ($_.ProcessName -in @('IOStoreAgent', 'IOStore')) } })
+}
+
+# End every program that runs from the program folder (tried 10 times, a second apart). True when none is left.
+function Stop-IORunning([string]$Dir) {
+    for ($i = 0; $i -lt 10; $i++) {
+        $left = @(Get-IORunning $Dir)
+        if ($left.Count -eq 0) { return $true }
+        foreach ($p in $left) {
+            try { Stop-Process -Id $p.Id -Force -ErrorAction Stop } catch { $null = Invoke-IONative 'taskkill.exe' @('/F', '/T', '/PID', [string]$p.Id) }
+        }
+        Start-Sleep -Seconds 1
+    }
+    return (@(Get-IORunning $Dir).Count -eq 0)
+}
+
+# Older files moved aside while in use (.ioold): removed when nothing holds them any more. Returns how many are left.
+function Remove-IOOld([string]$Dir) {
+    $left = 0
+    if (-not [System.IO.Directory]::Exists($Dir)) { return 0 }
+    foreach ($f in [System.IO.Directory]::EnumerateFiles($Dir, '*.ioold', [System.IO.SearchOption]::AllDirectories)) {
+        try { [System.IO.File]::SetAttributes($f, [System.IO.FileAttributes]::Normal); [System.IO.File]::Delete($f) } catch { $left++ }
+    }
+    return $left
+}
+
+# Put one file of the package in place. A file in use is moved aside first (Windows lets a running program's own
+# file be renamed) and the new one put in its place; the old one goes when nothing holds it. '' or the reason.
+function Set-IOFile([string]$Src, [string]$Dst, [switch]$Aside) {
+    $dir = [System.IO.Path]::GetDirectoryName($Dst)
+    if (-not [System.IO.Directory]::Exists($dir)) { [System.IO.Directory]::CreateDirectory($dir) | Out-Null }
+    try {
+        if ([System.IO.File]::Exists($Dst)) { [System.IO.File]::SetAttributes($Dst, [System.IO.FileAttributes]::Normal) }
+        [System.IO.File]::Copy($Src, $Dst, $true)
+        return ''
+    } catch { $why = $_.Exception.Message }
+    if (-not $Aside -or -not [System.IO.File]::Exists($Dst)) { return $why }
+    $old = '{0}.{1}.ioold' -f $Dst, ([guid]::NewGuid().ToString('N').Substring(0, 8))
+    try { [System.IO.File]::Move($Dst, $old) } catch { return ($why + (Get-IOHolderText $Dst)) }
+    try { [System.IO.File]::Copy($Src, $Dst, $true); $script:IOAside++; return '' } catch {
+        $why2 = $_.Exception.Message
+        try { [System.IO.File]::Move($old, $Dst) } catch { }
+        return $why2
+    }
+}
+
 # Copy a checked, unpacked package over the program folder (the service must be stopped). robocopy copies the
 # folder and removes what the package no longer has; then every file is compared with the package's fingerprints
 # and each one that still differs is copied by itself. robocopy decides by size and time, and every file of the
 # package has the same time (2020-01-01): an update from 5.0.0-rc.36 left 910 files of the same size as they were
-# (rc.38 and rc.40 were put back by the install's own check). Returns how many files were copied by themselves.
+# (rc.38 and rc.40 were put back by the install's own check). A file in use (rc.44 on the build PC: IOStore.exe)
+# no longer stops it: the folder's programs are ended again, then such a file is moved aside and replaced, and a
+# file robocopy could not remove is removed or moved aside too. Returns how many files were copied by themselves.
 function Copy-IOProgram([string]$From, [string]$To) {
     if (-not (Test-Path -LiteralPath $To)) { New-Item -ItemType Directory -Path $To -Force | Out-Null }
-    $r = Invoke-IONative 'robocopy.exe' @($From, $To, '/MIR', '/IS', '/IT', '/R:3', '/W:2', '/NP', '/NFL', '/NDL', '/NJH', '/NJS', '/XJ')
-    if ($r.Code -ge 8) { throw ("copying the program failed (robocopy {0}): {1}" -f $r.Code, $r.Text) }
-    $fixed = 0; $shown = 0
+    $null = Remove-IOOld $To
     $list = Join-Path $From 'MANIFEST.sha256'
+    $r = Invoke-IONative 'robocopy.exe' @($From, $To, '/MIR', '/IS', '/IT', '/R:2', '/W:1', '/NP', '/NFL', '/NDL', '/NJH', '/NJS', '/XJ', '/XF', '*.ioold')
+    if ($r.Code -ge 8) {
+        if (-not (Test-Path -LiteralPath $list)) { throw ("copying the program failed (robocopy {0}): {1}" -f $r.Code, $r.Text) }
+        Write-IOLog ("robocopy could not copy everything (code {0}); each file is checked and copied by itself" -f $r.Code) 'INFO'
+    }
+    $fixed = 0; $shown = 0; $script:IOAside = 0
     if (Test-Path -LiteralPath $list) {
         $want = Read-IOManifest $list
         for ($round = 1; $round -le 3; $round++) {
@@ -240,21 +410,38 @@ function Copy-IOProgram([string]$From, [string]$To) {
                 $p = [System.IO.Path]::Combine($To, $_)
                 -not [System.IO.File]::Exists($p) -or (Get-IOHash $p) -ne $want[$_] })
             if ($left.Count -eq 0) { break }
+            if ($round -gt 1) {
+                $again = @(Get-IORunning $To)
+                if ($again.Count) {
+                    Write-IOLog ("Programs of IO Store started again during the update, ended: {0}" -f (($again | ForEach-Object { $_.ProcessName + ' (' + $_.Id + ')' }) -join ', ')) 'INFO'
+                    $null = Stop-IORunning $To
+                }
+            }
             foreach ($rel in $left) {
                 $dst = [System.IO.Path]::Combine($To, $rel)
-                $dir = [System.IO.Path]::GetDirectoryName($dst)
-                if (-not [System.IO.Directory]::Exists($dir)) { [System.IO.Directory]::CreateDirectory($dir) | Out-Null }
-                try {
-                    if ([System.IO.File]::Exists($dst)) { [System.IO.File]::SetAttributes($dst, [System.IO.FileAttributes]::Normal) }
-                    [System.IO.File]::Copy([System.IO.Path]::Combine($From, $rel), $dst, $true)
+                $why = Set-IOFile ([System.IO.Path]::Combine($From, $rel)) $dst -Aside:($round -gt 1)
+                if ($why -eq '') {
                     $fixed++
-                } catch {
-                    if ($round -eq 3 -and $shown -lt 5) { Write-IOLog ("{0} could not be copied: {1}" -f $rel, $_.Exception.Message) 'WARN'; $shown++ }
+                } elseif ($round -eq 3 -and $shown -lt 5) {
+                    Write-IOLog ("{0} could not be copied: {1}{2}" -f $rel, $why, (Get-IOHolderText $dst)) 'WARN'; $shown++
                 }
             }
             if ($round -lt 3) { Start-Sleep -Seconds 2 }
         }
-        if ($fixed) { Write-IOLog ("robocopy (code {0}) left {1} file(s) as they were (same size and time); copied by themselves" -f $r.Code, $fixed) 'INFO' }
+        # files the package no longer has that robocopy could not remove (in use): removed, or moved aside
+        $cut = $To.TrimEnd('\').Length + 1
+        foreach ($f in @([System.IO.Directory]::EnumerateFiles($To, '*', [System.IO.SearchOption]::AllDirectories))) {
+            $rel = $f.Substring($cut)
+            if ($want.ContainsKey($rel) -or $rel -match $IOIgnoreExtra) { continue }
+            try { [System.IO.File]::SetAttributes($f, [System.IO.FileAttributes]::Normal); [System.IO.File]::Delete($f) } catch {
+                try { [System.IO.File]::Move($f, ('{0}.{1}.ioold' -f $f, ([guid]::NewGuid().ToString('N').Substring(0, 8)))); $script:IOAside++ } catch { }
+            }
+        }
+        if ($fixed) { Write-IOLog ("robocopy (code {0}) left {1} file(s) as they were; copied by themselves" -f $r.Code, $fixed) 'INFO' }
+        $still = Remove-IOOld $To
+        if ($script:IOAside -or $still) {
+            Write-IOLog ("{0} file(s) were in use and moved aside; {1} of them still held (removed at the next update or repair)" -f $script:IOAside, $still) 'INFO'
+        }
     }
     # the program folder takes the access of C:\Program Files (people may read and run, not change)
     $null = Invoke-IONative 'icacls.exe' @($To, '/reset', '/T', '/C', '/Q')
@@ -338,18 +525,8 @@ function Stop-IOProgram([string]$InstallDir) {
         $null = Invoke-IONative 'sc.exe' @('config', $IOS.Service, 'start=', 'disabled')
         Stop-IOService 45
     }
-    $prefix = $InstallDir.TrimEnd('\') + '\'
-    for ($i = 0; $i -lt 10; $i++) {
-        # the program's own Python only (IOStoreAgent.exe, IOStore.exe, python.exe, pythonw.exe), found without WMI
-        $left = @(Get-Process -Name 'IOStoreAgent', 'IOStore', 'python', 'pythonw' -ErrorAction SilentlyContinue | Where-Object {
-            $path = $null
-            try { $path = $_.Path } catch { }
-            $path -and $path.StartsWith($prefix, [System.StringComparison]::OrdinalIgnoreCase) })
-        if ($left.Count -eq 0) { return }
-        foreach ($p in $left) { $null = Invoke-IONative 'taskkill.exe' @('/F', '/PID', [string]$p.Id) }
-        Start-Sleep -Seconds 1
-    }
-    throw 'IO Store programs are still running and could not be ended'
+    # every program that runs from the program folder (IOStoreAgent.exe, IOStore.exe, python.exe, ... any name)
+    if (-not (Stop-IORunning $InstallDir)) { throw 'IO Store programs are still running and could not be ended' }
 }
 
 # The program of a service changed in place ("sc.exe config <name> binPath= ..."), read back from the registry.

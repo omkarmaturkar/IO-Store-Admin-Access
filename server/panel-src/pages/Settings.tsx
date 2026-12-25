@@ -567,7 +567,8 @@ function KnownAccounts({ s }: { s: Settings }) {
       "(Intune's local administrator, its password kept by LAPS). When Intune creates one of these or adds it to Administrators, it is " +
       "kept in the activity log as information, not as a red alert. During someone's admin time it is still a red alert, and so is any " +
       "other name."}>
-      <dl className="kv"><dt>Known now</dt><dd>{names.length ? names.join(", ") : <span className="muted">None</span>}</dd></dl>
+      <dl className="kv"><dt>Known now</dt><dd>{names.length ? names.join(", ") : <span className="muted">None</span>}
+        {ka.standard && names.join(",") === ka.names.join(",") ? <span className="muted">{" (the standard: Admin, Intune's local administrator)"}</span> : null}</dd></dl>
       <SaveForm run={() => api<{ names: string[]; resolved: number }>("POST", "/api/admin/settings/known-accounts",
         { names: text }).then((d) => {
         setNames(d.names); setText(d.names.join("\n"));

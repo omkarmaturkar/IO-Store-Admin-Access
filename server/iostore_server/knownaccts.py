@@ -14,41 +14,54 @@ these names:
 
 Still red alerts: the same name during someone's admin time (a person with admin rights could make an "Admin"
 account), any other name, and an account of another computer or of a domain with the same name.
+
+rc.45: "Admin" is known as standard (STANDARD), with nothing to set: until an IT owner saves a list of their own,
+the list is STANDARD. When the server starts the first time with it, the open alerts about it are resolved once
+(by "IO Store (known IT account)"), and the activity log says so.
 """
 
 from __future__ import annotations
 
 import json
 import re
-import time
 
 from .db import Database, now_utc
 
 KEY = "known_it_accounts"
+APPLIED_KEY = "known_it_accounts_standard_applied"
+STANDARD = ["Admin"]                    # Intune's local administrator (its password kept by Windows LAPS)
 MAX_NAMES = 10
 NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9 ._-]{0,19}$")     # a Windows local account name (at most 20 letters)
 ADMINS_TITLE = " added to Administrators"
-_cache: dict = {"at": 0.0, "names": None}
-CACHE_SECONDS = 30
+_cache: dict = {"names": None}
 
 
 class KnownError(Exception):
     pass
 
 
+def is_standard(db: Database) -> bool:
+    """No IT owner saved a list of their own: the standard one is used."""
+    return db.get_setting(KEY) is None
+
+
 def names(db: Database) -> list[str]:
+    stored = db.get_setting(KEY)
+    if stored is None:
+        return list(STANDARD)
     try:
-        raw = json.loads(db.get_setting(KEY) or "[]")
+        raw = json.loads(stored or "[]")
     except ValueError:
         raw = []
     return [n for n in raw if isinstance(n, str) and NAME_RE.match(n)][:MAX_NAMES] if isinstance(raw, list) else []
 
 
 def names_cached(db: Database) -> set[str]:
-    """The names in lower case, read again at most every 30 seconds (each heartbeat asks)."""
-    now = time.monotonic()
-    if _cache["names"] is None or now - _cache["at"] > CACHE_SECONDS or _cache.get("db") is not db:
-        _cache.update({"at": now, "names": {n.lower() for n in names(db)}, "db": db})
+    """The names in lower case. Each heartbeat asks: the stored value is read (one row), and read as a list again
+    only when it changed (also when another process changed it)."""
+    stored = db.get_setting(KEY)
+    if _cache["names"] is None or _cache.get("db") is not db or _cache.get("stored", "") != stored:
+        _cache.update({"names": {n.lower() for n in names(db)}, "db": db, "stored": stored})
     return _cache["names"]
 
 
@@ -111,7 +124,20 @@ def save(db: Database, value, actor: str) -> dict:
     new = check(value)
     db.set_setting(KEY, json.dumps(new), actor)
     _cache["names"] = None
-    known = {n.lower() for n in new}
+    return {"names": new, "resolved": _resolve(db, {n.lower() for n in new}, actor)}
+
+
+def apply_standard(db: Database) -> int:
+    """At the server's start: with the standard list (nobody saved one), its open alerts are resolved, once."""
+    if not is_standard(db) or db.get_setting(APPLIED_KEY) == "1":
+        return 0
+    done = _resolve(db, {n.lower() for n in STANDARD}, "IO Store (known IT account)")
+    db.set_setting(APPLIED_KEY, "1", "IO Store")
+    return done
+
+
+def _resolve(db: Database, known: set[str], actor: str) -> int:
+    """Resolve the open alerts (local account made, added to Administrators) about these accounts of a laptop."""
     resolved = 0
     if known:
         now = now_utc()
@@ -131,4 +157,4 @@ def save(db: Database, value, actor: str) -> dict:
                     c.execute("UPDATE alerts SET status='resolved', resolved_utc=?, resolved_by=?, resolved_how='it', "
                               "note=? WHERE id=?", (now, actor, note, r["id"]))
                     resolved += 1
-    return {"names": new, "resolved": resolved}
+    return resolved

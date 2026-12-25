@@ -475,7 +475,7 @@ def files_part(args) -> None:
           "exebrand.make(" in bp and '("pythonw.exe", "IOStore.exe", "IO Store")' in bp
           and '("python.exe", "IOStoreAgent.exe", "IO Store Agent")' in bp and "IOStoreAgent.exe does not start" in bp
           and "python\\IOStoreAgent.exe" in wd and "function Get-IOAppExe" in wd
-          and "'IOStoreAgent', 'IOStore', 'python', 'pythonw'" in wd and "(Get-IOAppExe $InstallDir)" in wd
+          and "function Get-IORunning(" in wd and "(Get-IOAppExe $InstallDir)" in wd       # any name (rc.46)
           and "from now on, not python.exe' 'OK'" in wd)
     check("The agent starts the app as IOStore.exe; the app starts its parts with it too",
           'with_name("IOStore.exe")' in read(agent / "agent.py") and '"IOStore.exe"' in read(app / "winbits.py"))

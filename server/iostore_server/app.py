@@ -1064,7 +1064,8 @@ def create_app(cfg, db: Database | None = None, start_workers: bool = True) -> S
             "mail": {**(await run_in_threadpool(mailer.get, db)), "outbox": await run_in_threadpool(mailer.outbox_counts, db),
                      "max_to": mailer.MAX_TO, "password_set": bool(cfg.secret(mailer.PASSWORD_SECRET))},
             "security": await run_in_threadpool(golive.rules, db),
-            "known_accounts": {"names": await run_in_threadpool(knownaccts.names, db), "max": knownaccts.MAX_NAMES},
+            "known_accounts": {"names": await run_in_threadpool(knownaccts.names, db), "max": knownaccts.MAX_NAMES,
+                               "standard": await run_in_threadpool(knownaccts.is_standard, db)},
             "offsite": await run_in_threadpool(offsite.view, db, cfg),
             "retention": {"months": await run_in_threadpool(retention.months, db), "min": retention.MIN_MONTHS,
                           "max": retention.MAX_MONTHS, "anchor": await run_in_threadpool(retention.anchor, db)},
@@ -1840,6 +1841,12 @@ def create_app(cfg, db: Database | None = None, start_workers: bool = True) -> S
         filled = await run_in_threadpool(alertq.fill, db)       # once: the alerts already in the log
         if filled:
             log.info("Alert list made from the activity log: %d alert(s)", filled)
+        closed = await run_in_threadpool(knownaccts.apply_standard, db)    # once: Admin is IT's own account (rc.45)
+        if closed:
+            await run_in_threadpool(audit.record, db, "SETTINGS_CHANGED",
+                                    "Known IT accounts on the laptops: " + ", ".join(knownaccts.STANDARD) +
+                                    f" (the standard; {closed} open alert(s) about it resolved)",
+                                    actor="IO Store", details={"names": knownaccts.STANDARD, "resolved": closed})
         await run_in_threadpool(load_panel_settings)
         if applied:
             await run_in_threadpool(audit.record, db, "DB_UPDATED", f"Database updated to version {max(applied)}",
