@@ -415,7 +415,7 @@ def fake(args) -> int:
                             "error": "This laptop waits for IT"}}
 
         class FakeClient:
-            def __init__(self, base, ca_file=None):
+            def __init__(self, base, ca_file=None, **kwargs):
                 self.base = base
 
             def post(self, path, data, signed=True, timeout=None):

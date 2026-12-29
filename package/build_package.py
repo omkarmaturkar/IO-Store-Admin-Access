@@ -191,6 +191,40 @@ def sign_scripts(thumbprint: str, files: list) -> str:
     return ""
 
 
+def server_addresses(server_url: str, given=None) -> list:
+    """The server's addresses for package.json (rc.49): those given, else what this PC's DNS finds now. The
+    agent uses them only when a laptop cannot look the name up (client.ServerAddresses)."""
+    import ipaddress
+    import socket
+    import urllib.parse
+    out = []
+    for g in given or []:
+        try:
+            a = str(ipaddress.ip_address(str(g).strip()))
+        except ValueError:
+            continue
+        if a not in out:
+            out.append(a)
+    if out:
+        return out[:4]
+    host = urllib.parse.urlsplit(server_url).hostname or ""
+    if not host or host in ("127.0.0.1", "localhost", "::1"):
+        return []
+    try:
+        infos = socket.getaddrinfo(host, 443, 0, socket.SOCK_STREAM)
+    except (OSError, UnicodeError):
+        return []
+    for info in infos:
+        a = info[4][0].split("%")[0]
+        try:
+            ipaddress.ip_address(a)
+        except ValueError:
+            continue
+        if a not in out:
+            out.append(a)
+    return out[:4]
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description="Build the IO Store laptop package")
     ap.add_argument("--out", required=True, help=r"output folder, for example C:\IOStore\build")
@@ -198,6 +232,9 @@ def main(argv=None) -> int:
     ap.add_argument("--root-ca", default="", help="the root certificate laptops trust for the server (pinned)")
     ap.add_argument("--sign", default="", help="thumbprint of the code-signing certificate (CurrentUser\\My) that "
                     "signs the package's PowerShell scripts")
+    ap.add_argument("--server-address", action="append", default=[],
+                    help="the server's IP address, for laptops whose DNS cannot find its name (rc.49; standard: the "
+                         "address this PC finds for the server's name now)")
     args = ap.parse_args(argv)
     if sys.platform != "win32":
         print("FAIL  The package is built on the Windows build PC.")
@@ -262,7 +299,15 @@ def main(argv=None) -> int:
         root_ca = "trust/iostore-root-ca.crt"
     elif server.startswith("https://"):
         print("NOTE  No --root-ca: laptops will trust the server through the Windows certificate store only.")
+    addresses = server_addresses(server, args.server_address)
+    if addresses:
+        print("OK    The server's address for laptops whose DNS cannot find its name: " + ", ".join(addresses)
+              + " (the certificate is still checked for the name)")
+    else:
+        print("NOTE  The server's name could not be looked up on this PC: laptops whose DNS cannot find it will "
+              "learn its address once they reached it")
     info = {"product": "IO Store", "version": ver, "server_url": server, "root_ca": root_ca,
+            "server_addresses": addresses,
             "signed_by": args.sign.upper() if args.sign else "",
             "python": platform.python_version(),
             "built_utc": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")}

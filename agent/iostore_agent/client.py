@@ -1,19 +1,36 @@
-"""Talking to the server: plain HTTPS with JSON, every report signed with the laptop key."""
+"""Talking to the server: plain HTTPS with JSON, every report signed with the laptop key.
+
+rc.49: the server's last working address. The server's name is found through the company's DNS; on a VPN whose
+DNS does not know it (or has a bad moment), the name lookup fails although the server can be reached. So the agent
+remembers the address that last worked (ServerAddresses: a small file in its private folder, first filled from the
+laptop package, which names the address the build PC found) and, only when the name lookup fails, connects to that
+address. The connection is the same HTTPS: the certificate is still checked for the server's NAME, against the
+package's own root certificate, so a wrong address can never pass for the server. When the name lookup works again,
+the address it gives is what is remembered (a new address of the server is learned by itself).
+"""
 
 from __future__ import annotations
 
 import base64
 import hashlib
+import http.client
+import ipaddress
 import json
+import logging
 import os
 import secrets
+import socket
 import ssl
+import threading
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from datetime import datetime, timezone
 
 from . import VERSION
+
+log = logging.getLogger("iostore.client")
 
 SIG_PREFIX = "IOSTORE-AGENT-1"
 LOCAL_HOSTS = {"127.0.0.1", "localhost", "::1"}
@@ -45,6 +62,124 @@ class ServerError(Exception):
         self.data = data or {}
 
 
+MAX_ADDRESSES = 4
+
+
+def _ip(text) -> str:
+    try:
+        return str(ipaddress.ip_address(str(text).split("%")[0]))
+    except ValueError:
+        return ""
+
+
+class ServerAddresses:
+    """The server's addresses that last worked, for when its name cannot be looked up (rc.49).
+
+    path: the file in the agent's private folder (server-address.json), or None (only in memory). seed: the
+    addresses the laptop package names (found by the build PC), used until one worked here."""
+
+    def __init__(self, path=None, seed=None):
+        self.path = str(path) if path else None
+        self._lock = threading.Lock()
+        self._seed = [a for a in (_ip(x) for x in (seed or [])) if a][:MAX_ADDRESSES]
+        self._known: dict[str, list[str]] = {}
+        self._load()
+
+    def _load(self) -> None:
+        if not self.path:
+            return
+        try:
+            with open(self.path, encoding="utf-8") as f:
+                data = json.load(f)
+            if isinstance(data, dict) and isinstance(data.get("host"), str) and isinstance(data.get("addresses"), list):
+                got = [a for a in (_ip(x) for x in data["addresses"]) if a][:MAX_ADDRESSES]
+                if got:
+                    self._known[data["host"].lower()] = got
+        except (OSError, ValueError, UnicodeDecodeError):
+            pass
+
+    def get(self, host: str) -> list[str]:
+        with self._lock:
+            return list(self._known.get(host.lower()) or self._seed)
+
+    def remember(self, host: str, address: str) -> None:
+        """address answered with the server's real certificate: kept first (written only when it changes)."""
+        address = _ip(address)
+        if not address:
+            return
+        host = host.lower()
+        with self._lock:
+            old = self._known.get(host) or []
+            if old[:1] == [address]:
+                return
+            new = ([address] + [a for a in old if a != address])[:MAX_ADDRESSES]
+            self._known[host] = new
+            if not self.path:
+                return
+            tmp = self.path + ".tmp"
+            try:
+                with open(tmp, "w", encoding="ascii") as f:
+                    json.dump({"host": host, "addresses": new,
+                               "utc": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")}, f)
+                os.replace(tmp, self.path)
+            except OSError as exc:
+                log.warning("The server's address could not be kept: %s", exc)
+
+
+class _ServerConnection(http.client.HTTPSConnection):
+    """HTTPS to the server; when its name cannot be looked up, to its last working address (the certificate is
+    still checked for the name: server_hostname stays the name)."""
+
+    def __init__(self, *args, addresses: ServerAddresses | None = None, **kwargs):
+        super().__init__(*args, **kwargs)
+        self._addresses = addresses
+        self._fallback = ""
+        plain = self._create_connection
+
+        def create(address, *a, **kw):
+            try:
+                return plain(address, *a, **kw)
+            except socket.gaierror as exc:          # the name lookup failed (not "no route", not "refused")
+                if self._addresses is None or self._tunnel_host:
+                    raise
+                last: OSError = exc
+                for ip in self._addresses.get(address[0]):
+                    try:
+                        sock = plain((ip, address[1]), *a, **kw)
+                    except OSError as e:
+                        last = e
+                        continue
+                    self._fallback = ip
+                    return sock
+                raise last
+        self._create_connection = create
+
+    def connect(self):
+        super().connect()                           # TCP, then TLS: the certificate checked for the server's name
+        if self._addresses is None or self._tunnel_host:
+            return
+        if self._fallback:
+            log.info("The server's name could not be looked up; its last working address %s was used", self._fallback)
+            return
+        try:
+            self._addresses.remember(self.host, self.sock.getpeername()[0])
+        except OSError:
+            pass
+
+
+class _ServerHTTPS(urllib.request.HTTPSHandler):
+    def __init__(self, context, addresses: ServerAddresses | None):
+        super().__init__(context=context)
+        self._ctx = context
+        self._addresses = addresses
+
+    def https_open(self, req):
+        return self.do_open(self._connection, req, context=self._ctx)
+
+    def _connection(self, host, **kwargs):
+        return _ServerConnection(host, addresses=self._addresses, **kwargs)
+
+
 def signing_text(method: str, path: str, ts: str, nonce: str, body: bytes) -> bytes:
     return "\n".join([SIG_PREFIX, method.upper(), path, ts, nonce, hashlib.sha256(body).hexdigest()]).encode("utf-8")
 
@@ -64,7 +199,7 @@ def check_server_url(url: str) -> str:
 
 class Client:
     def __init__(self, server_url: str, device_id: int | None = None, key=None, timeout: int = 30,
-                 ca_file: str | None = None):
+                 ca_file: str | None = None, addresses: ServerAddresses | None = None):
         self.base = check_server_url(server_url)
         self.device_id = device_id
         self.key = key
@@ -74,9 +209,11 @@ class Client:
         # every certificate Windows trusts. Without it, the Windows certificate store is used.
         self.ca_file = ca_file
         self._ctx = ssl.create_default_context(cafile=ca_file) if ca_file else ssl.create_default_context()
-        # straight to the server, never through a proxy set for a user (the server is on the company network)
+        # straight to the server, never through a proxy set for a user (the server is on the company network);
+        # addresses: its last working address when the name cannot be looked up (rc.49)
+        self.addresses = addresses
         self._opener = urllib.request.build_opener(urllib.request.ProxyHandler({}),
-                                                   urllib.request.HTTPSHandler(context=self._ctx))
+                                                   _ServerHTTPS(self._ctx, addresses))
 
     def post(self, path: str, data: dict, signed: bool = True, timeout: float | None = None) -> dict:
         try:

@@ -43,8 +43,9 @@ def has_network() -> bool:
 
 
 def diagnose(server_url: str, code: str, network=has_network, resolve=socket.getaddrinfo,
-             connect=socket.create_connection) -> str:
-    """The state after a request failed with this ServerError code ("network" or "tls")."""
+             connect=socket.create_connection, known=None) -> str:
+    """The state after a request failed with this ServerError code ("network" or "tls"). known(host): the server's
+    last working addresses (rc.49), tried when the name cannot be looked up."""
     if code == "tls":
         return "tls"
     parts = urllib.parse.urlsplit(server_url)
@@ -55,7 +56,10 @@ def diagnose(server_url: str, code: str, network=has_network, resolve=socket.get
     try:
         addrs = resolve(host, port, 0, socket.SOCK_STREAM)
     except (socket.gaierror, UnicodeError, OSError):
-        return "office"                           # the private name is only known inside the office network
+        ips = list(known(host)) if known else []
+        if not ips:
+            return "office"                       # the private name is only known inside the office network
+        addrs = [(None, None, None, "", (ip, port)) for ip in ips]   # rc.49: its last working address
     for _family, _type, _proto, _name, addr in addrs[:3]:
         try:
             with connect(addr[:2], timeout=CONNECT_TIMEOUT):

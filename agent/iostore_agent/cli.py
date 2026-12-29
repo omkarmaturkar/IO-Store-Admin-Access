@@ -41,7 +41,7 @@ import time
 
 from . import VERSION
 from .client import Client, ServerError, check_server_url
-from .local import DEFAULT_DATA, AgentFiles, trusted_root
+from .local import DEFAULT_DATA, AgentFiles, server_addresses, trusted_root
 
 EXIT = {"already_active": 4, "bad_code": 5, "network": 6, "tls": 7}
 
@@ -244,7 +244,8 @@ def _signed_client(args):
     except OSError as exc:
         _fail("Agent", f"the laptop key cannot be read (run PowerShell as administrator): {exc}")
         return None, None
-    return Client(cfg["server_url"], int(cfg["device_id"]), key, ca_file=trusted_root()), files
+    return Client(cfg["server_url"], int(cfg["device_id"]), key, ca_file=trusted_root(),
+                  addresses=server_addresses(files)), files
 
 
 def _user() -> dict | None:

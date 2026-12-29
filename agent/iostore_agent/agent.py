@@ -45,7 +45,7 @@ from datetime import datetime, timedelta, timezone
 
 from . import VERSION, changes, laptopprefs, netcheck, sizes
 from .client import Client, ServerError
-from .local import AgentFiles, trusted_root
+from .local import AgentFiles, server_addresses, trusted_root
 from .registration import Enroller
 from .selfcare import Care
 
@@ -288,7 +288,8 @@ class Agent:
         if not self.files.registered():
             self.client = None
             return False
-        self.client = Client(cfg["server_url"], int(cfg["device_id"]), self.files.key(), ca_file=trusted_root())
+        self.client = Client(cfg["server_url"], int(cfg["device_id"]), self.files.key(), ca_file=trusted_root(),
+                             addresses=server_addresses(self.files))
         self.config_mtime = mtime
         self.blocked_until = 0.0
         log.info("Reporting to %s as laptop %s", cfg["server_url"], cfg.get("name"))
@@ -341,7 +342,8 @@ class Agent:
             client = self.client
             url = client.base if client is not None else str(self.files.config().get("server_url") or "")
             try:
-                state = netcheck.diagnose(url, exc.code)
+                known = client.addresses.get if client is not None and client.addresses else None
+                state = netcheck.diagnose(url, exc.code, known=known)
             except Exception:  # noqa: BLE001
                 log.exception("Could not work out why the server cannot be reached")
                 state = "office"

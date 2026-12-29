@@ -13,6 +13,7 @@
                      code, until the agent has registered (then it is deleted)
     scan-now         when this file appears, the agent checks the laptop at once
     stop-now         when this file appears, the agent stops cleanly (used by the build scripts)
+    server-address.json  the server's last working address, for when its name cannot be looked up (rc.49)
     logs\\agent.log
 
 Only SYSTEM and the Administrators group can open the folder.
@@ -87,6 +88,13 @@ def trusted_root() -> str | None:
         return None
     path = PACKAGE_ROOT / str(rel)
     return str(path) if path.is_file() else None
+
+
+def server_addresses(files: "AgentFiles"):
+    """The server's last working address (client.ServerAddresses, rc.49): kept in the agent's private folder,
+    first filled from the laptop package (package.json "server_addresses", found by the build PC)."""
+    from .client import ServerAddresses
+    return ServerAddresses(files.dir / "server-address.json", package_info().get("server_addresses") or [])
 
 
 def folder_is_private(folder: Path) -> bool | None:

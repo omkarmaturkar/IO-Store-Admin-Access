@@ -19,7 +19,7 @@ from datetime import datetime, timezone
 
 from . import VERSION
 from .client import Client, ServerError, check_server_url
-from .local import AgentFiles, trusted_root
+from .local import AgentFiles, server_addresses, trusted_root
 
 log = logging.getLogger("iostore.register")
 
@@ -45,7 +45,7 @@ def register(files: AgentFiles, server: str, code: str) -> tuple[bool, str, str]
     key = files.key(create=True)
     with winsys.com():
         info = winsys.device_info()
-    client = Client(server, ca_file=trusted_root())
+    client = Client(server, ca_file=trusted_root(), addresses=server_addresses(files))
     try:
         result = client.post("/api/agent/register", {
             "code": code, "name": info["name"], "serial": info["serial"], "model": info["model"],
@@ -80,7 +80,7 @@ def join(files: AgentFiles, server: str) -> tuple[bool, str, str]:
             who = winsys.signed_in_user() or {}
         except Exception:  # noqa: BLE001 - who is signed in only helps IT decide
             who = {}
-    client = Client(server, ca_file=trusted_root())
+    client = Client(server, ca_file=trusted_root(), addresses=server_addresses(files))
     body = {"name": info["name"], "serial": info["serial"], "model": info["model"], "os_version": info["os_version"],
             "agent_version": VERSION, "public_key": public_key, "person": who.get("upn") or who.get("account") or ""}
     try:
