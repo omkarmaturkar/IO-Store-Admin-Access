@@ -10,8 +10,17 @@
     rows: null, rowsErr: "", adminToday: null, icons: {}, iconAsked: {}, page: "store", q: "", cat: "", key: "", unSeen: null, others: null, otherSeen: null,
     installed: null, installedErr: "", others: false, iq: "", mineBusy: {}, localIcons: {}, localAsked: {}, localRetry: {},
     appId: null, appReqAll: false, from: "store", sort: "az", reqTab: "",
-    library: null, libraryErr: "", health: null, healthErr: "", checking: false, pick: null, restartLater: 0, instTab: "here"
+    library: null, libraryErr: "", health: null, healthErr: "", checking: false, pick: null, restartLater: 0, instTab: "here",
+    svcDownSince: 0, svcSelfRepair: false, netSince: 0, netAsked: 0, netHiddenDay: ""
   };
+  // rc.48: warnings only when they help (people were shown them for every short gap):
+  //  - the IO Store service not answering: quiet retries first; after SVC_REPAIR_MS the app starts the repair by
+  //    itself (what the Repair button does); the red warning only if it still does not answer after SVC_WARN_MS
+  //  - the server out of reach (not on the office network or VPN): one thin line, only after NET_QUIET_MS (not for
+  //    a short VPN drop), "Hide for today", gone when connected; at once when the person does something that needs IT
+  var SVC_QUIET_MS = 20000, SVC_REPAIR_MS = 60000, SVC_WARN_MS = 300000, NET_QUIET_MS = 180000, NET_ASKED_MS = 120000;
+  function today() { var d = new Date(); return d.getFullYear() + "-" + (d.getMonth() + 1) + "-" + d.getDate(); }
+  try { S.netHiddenDay = window.localStorage.getItem("iostore.netHiddenDay") || ""; } catch (e) { S.netHiddenDay = ""; }
   var TILE_COLORS = ["var(--tile)"];   // app.css: one blue for every letter tile
   var ICONS = {
     search: '<circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/>',
@@ -159,6 +168,8 @@
       return Promise.resolve({ ok: false, error: "The app is still starting. Try again in a moment.", code: "starting" });
     }
     return Promise.resolve(API[name].apply(API, args)).then(function (r) {
+      // something that needs IT could not reach the server: the network line shows at once (not after minutes)
+      if (r && r.ok === false && (r.code === "offline" || r.code === "server")) { S.netAsked = Date.now(); paintChrome(); }
       return r && typeof r === "object" ? r : { ok: false, error: "No answer from the IO Store service.", code: "empty" };
     }, function () {
       return { ok: false, error: "The app could not ask the IO Store service.", code: "bridge" };
@@ -318,8 +329,21 @@
 
   function refreshStatus() {
     return call("status").then(function (r) {
-      if (r.ok) { S.status = r; S.statusErr = null; }
-      else { S.statusErr = r; }
+      if (r.ok) {
+        S.status = r; S.statusErr = null; S.svcDownSince = 0; S.svcSelfRepair = false;
+        if (r.net && r.net.title) { if (!S.netSince) S.netSince = Date.now(); }
+        else { S.netSince = 0; S.netAsked = 0; }
+      } else {
+        S.statusErr = r;
+        if (r.agent === false) {
+          if (!S.svcDownSince) S.svcDownSince = Date.now();
+          // still no answer after a minute: the app starts the repair itself, once (as the Repair button)
+          if (!S.svcSelfRepair && Date.now() - S.svcDownSince >= SVC_REPAIR_MS) {
+            S.svcSelfRepair = true;
+            call("repair");
+          }
+        }
+      }
       paintChrome();
       updatePage();
     });
@@ -481,34 +505,51 @@
     var sub = "";
     var net = st && st.net && st.net.title ? st.net : null;
     var repair = false;
-    if (S.statusErr && S.statusErr.agent === false) {
-      // the IO Store service on this laptop does not answer: "Repair" starts the package's watchdog now
+    var slim = false;
+    var hide = false;
+    var down = S.statusErr && S.statusErr.agent === false && S.svcDownSince ? Date.now() - S.svcDownSince : 0;
+    var asked = S.netAsked && Date.now() - S.netAsked < NET_ASKED_MS;
+    if (down >= SVC_WARN_MS) {
+      // the IO Store service has not answered for minutes, after its own repair: now it helps to say so
       title = "IO Store service not answering";
-      text = "Press Repair to fix it now. It also repairs itself within 5 minutes. If it still does not work after " +
-        "that, restart the laptop or tell IT.";
+      text = "IO Store tried to repair itself. Press Repair to try again now. If it still does not work, restart the " +
+        "laptop or tell IT.";
       bad = true;
       repair = true;
     }
-    else if (net) {
-      // the server can't be reached: why, what to do (the VPN message IT set for "not on the office network")
+    else if (down >= SVC_QUIET_MS && !st) {
+      // the window opened while the service is starting (after a restart or an IO Store update): no alarm
+      title = "Connecting to the IO Store service";
+      text = "This takes a moment after the laptop starts or IO Store updates. Nothing to do.";
+    }
+    else if (down) {
+      // a short gap: quiet retries, nothing shown
+    }
+    else if (net && (asked || (S.netSince && Date.now() - S.netSince >= NET_QUIET_MS && S.netHiddenDay !== today()))) {
+      // the server can't be reached: one thin line after a few minutes (the VPN message IT set for "not on the
+      // office network"); the whole message at once when the person did something that needs IT
       title = net.title;
-      text = net.text || "";
-      bad = net.state === "down" || net.state === "tls";
-      sub = supportLine(st.support);
-      if (S.appsOffline) sub = "You see the last list of apps." + (sub ? " " + sub : "");
+      text = asked ? (net.text || "") : (net.state === "office" ? "Connect to the VPN to request apps or admin time." :
+        net.state === "offline" ? "Connect to a network to request apps or admin time." : "Requests to IT wait until it is back.");
+      bad = net.state === "tls";
+      slim = !asked;
+      hide = !asked;
+      sub = asked ? supportLine(st.support) : "";
+      if (asked && S.appsOffline) sub = "You see the last list of apps." + (sub ? " " + sub : "");
     }
     else if (st && st.user && !st.user.work_account) {
       text = "You are signed in to Windows with an account that is not an Info Origin work account. You can look around, " +
         "but requests to IT need your work account.";
     } else if (st && !st.registered) { text = "This laptop is not connected to IT yet. Please tell IT."; bad = true; }
-    else if (S.appsOffline) { text = "The IO Store server can't be reached right now. You see the last list of apps."; }
-    banner.className = "banner" + (bad ? " bad" : "");
+    else if (S.appsOffline && !net) { text = "The IO Store server can't be reached right now. You see the last list of apps."; }
+    banner.className = "banner" + (bad ? " bad" : "") + (slim ? " slim" : "");
     $("bannerTitle").textContent = title;
     $("bannerTitle").hidden = !title;
     $("bannerText").textContent = text;
     $("bannerSub").textContent = sub;
     $("bannerSub").hidden = !sub;
-    $("bannerBtn").hidden = !(net || repair);
+    $("bannerBtn").hidden = !((net && text) || repair);
+    $("bannerHide").hidden = !hide;
     $("bannerBtn").setAttribute("data-mode", repair ? "repair" : "retry");
     if (!$("bannerBtn").disabled) $("bannerBtn").textContent = repair ? "Repair" : "Try again";
     banner.hidden = !text;
@@ -2672,6 +2713,12 @@
       if (a.logo) { $("logo").src = a.logo; $("logo").hidden = false; }
       if (a.logo_day || a.logo) { $("logoDay").src = a.logo_day || a.logo; $("logoDay").hidden = false; }
       setTheme(a.prefs && a.prefs.theme);
+      $("bannerHide").addEventListener("click", function () {
+        S.netHiddenDay = today();
+        try { window.localStorage.setItem("iostore.netHiddenDay", S.netHiddenDay); } catch (e) { /* kept for this window */ }
+        paintChrome();
+        toast("Hidden until tomorrow. It comes back if you do something that needs IT.", "ok");
+      });
       $("bannerBtn").addEventListener("click", function () {
         if ($("bannerBtn").getAttribute("data-mode") === "repair") repairNow(); else retryNow();
       });

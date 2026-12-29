@@ -157,6 +157,12 @@ button.brand{border:0;background:none;color:inherit;font:inherit;text-align:left
 .banner .btext strong{font-weight:600}
 .banner .bsub{color:var(--ink2);font-size:12px}
 .banner .btn{flex:none;align-self:center}
+/* rc.48: the thin line for "not on the office network" (after a few minutes, hide for today) */
+.banner.slim{padding:8px 14px;margin-bottom:12px;border-radius:12px;align-items:center}
+.banner.slim svg{color:var(--ink2);margin-top:0}
+.banner.slim:not(.glass){background:var(--field);box-shadow:inset 0 0 0 1px var(--line)}
+.banner.slim .btext{flex-direction:row;flex-wrap:wrap;gap:4px 8px;align-items:baseline}
+.banner.slim .btext span{color:var(--ink2)}
 
 /* ---------------------------------------------------------------- buttons and fields */
 .btn{display:inline-flex;align-items:center;justify-content:center;gap:8px;height:36px;padding:0 16px;border-radius:18px;border:1px solid var(--gline);

@@ -469,16 +469,22 @@ def after_job(db: Database, device: dict, payload: dict, ok: bool, message: str,
 
 
 # --------------------------------------------------------------------------- what the panel and the app show
+MAX_LISTED = 300          # laptops listed under each app on the panel's IO Store page
+
+
 def summary(db: Database) -> dict:
     """For the panel's IO Store page: each other app with a newer version on some laptop.
     {"rule", "hold": [...], "apps": [{"winget_id", "name", "version", "laptops", "updating", "held",
-    "first_seen_utc", "everyone_utc", "stopped_utc", "stopped_note", "versions": {installed: laptops}}]}"""
+    "first_seen_utc", "everyone_utc", "stopped_utc", "stopped_note", "versions": {installed: laptops},
+    "devices": [{"id", "name", "person", "installed"}] (rc.48: which laptops, at most MAX_LISTED)}]}"""
     with db.conn() as c:
         rules = from_conn(c)
         from . import updates
         wait = updates.from_conn(c)["wait_days"]
-        rows = c.execute("SELECT u.wkey, u.winget_id, u.name, u.installed_version, u.available_version, u.device_id "
-                         "FROM other_updates u JOIN devices d ON d.id=u.device_id WHERE d.status='active'").fetchall()
+        rows = c.execute("SELECT u.wkey, u.winget_id, u.name, u.installed_version, u.available_version, u.device_id, "
+                         "d.name AS device_name, p.display_name AS person "
+                         "FROM other_updates u JOIN devices d ON d.id=u.device_id "
+                         "LEFT JOIN people p ON p.id=d.person_id WHERE d.status='active'").fetchall()
         versions = {(r["wkey"], r["version"]): dict(r) for r in c.execute("SELECT * FROM other_update_versions")}
         in_store = {str(r["winget_id"]).lower(): r["name"] for r in c.execute(
             "SELECT name, winget_id FROM store_apps WHERE winget_id<>'' AND active=1")}
@@ -491,9 +497,13 @@ def summary(db: Database) -> dict:
     apps: dict = {}
     for r in rows:
         a = apps.setdefault(r["wkey"], {"winget_id": r["winget_id"], "name": r["name"] or r["winget_id"],
-                                        "found": {}, "devices": set(), "installed": {}})
+                                        "found": {}, "devices": set(), "installed": {}, "listed": {}})
         a["found"][r["available_version"]] = a["found"].get(r["available_version"], 0) + 1
         a["devices"].add(r["device_id"])
+        seen = a["listed"].setdefault(r["device_id"], {"id": r["device_id"], "name": r["device_name"] or "",
+                                                       "person": r["person"] or "", "installed": []})
+        if (r["installed_version"] or "?") not in seen["installed"]:
+            seen["installed"].append(r["installed_version"] or "?")
         iv = r["installed_version"] or "?"
         a["installed"][iv] = a["installed"].get(iv, 0) + 1
         if len(r["name"] or "") > len(a["name"]) and not r["name"].endswith("\u2026"):
@@ -508,7 +518,9 @@ def summary(db: Database) -> dict:
                     "installed": dict(sorted(a["installed"].items(), key=lambda x: vkey(x[0]), reverse=True)[:6]),
                     "first_seen_utc": v.get("first_seen_utc"),
                     "everyone_utc": everyone_utc(v["first_seen_utc"], v.get("released_utc"), wait) if v else None,
-                    "stopped_utc": v.get("stopped_utc"), "stopped_note": v.get("stopped_note") or ""})
+                    "stopped_utc": v.get("stopped_utc"), "stopped_note": v.get("stopped_note") or "",
+                    "devices": [{**d, "installed": ", ".join(sorted(d["installed"], key=vkey, reverse=True))}
+                                for d in sorted(a["listed"].values(), key=lambda d: d["name"].lower())][:MAX_LISTED]})
     out.sort(key=lambda x: (-x["laptops"], x["name"].lower()))
     return {"rule": rules["rule"], "hold": rules["hold"], "wait_days": wait, "apps": out}
 

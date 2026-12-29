@@ -18,7 +18,7 @@ interface ListApp extends StoreApp {
 interface OtherApp {
   winget_id: string; name: string; version: string; laptops: number; installed?: Record<string, number>; held?: boolean;
   updating?: number; stopped_utc?: string | null; stopped_note?: string | null; everyone_utc?: string | null; store_app?: string | null;
-  icon_sha256?: string | null;
+  icon_sha256?: string | null; devices?: { id: number; name: string; person: string; installed: string }[];
 }
 interface StoreAnswer extends StoreData {
   apps: ListApp[]; testers?: { id: number; name: string }[]; others?: { apps: OtherApp[]; rule: string };
@@ -98,14 +98,20 @@ function OthersRow({ x, rule, owner, mayRun, load, openForm }: {
     : <span className="dot off">{rule === "it" ? "Waiting for IT" : "People update it"}</span>;
   const installed = x.installed || {};
   const have = Object.keys(installed).map((ver) => ver + " (" + installed[ver] + ")").join(", ");
-  return (
+  const [open, setOpen] = useState(false);
+  const devs = x.devices || [];
+  const listId = "older-" + x.winget_id.replace(/[^A-Za-z0-9]/g, "-");
+  return (<>
     <tr>
       <th scope="row"><div className="appcell"><AppIconOrSet name={x.name} sha={x.icon_sha256} size={32} after={load} />
         <span><b style={{ fontWeight: 500, display: "block" }}>{plainName(x.name, Object.keys(installed))}</b><span className="small mono">{x.winget_id}</span>
           {x.store_app ? <span className="small" style={{ display: "block" }}>{"In the IO Store as " + x.store_app +
             ", but installed another way on these laptops (for example only in a person's own profile)"}</span> : null}</span></div></th>
       <td className="nw"><b style={{ fontWeight: 500 }}>{x.version}</b></td>
-      <td>{plural(x.laptops, "laptop")}{have ? <span className="small" style={{ display: "block" }}>{"Have " + have}</span> : null}</td>
+      <td>{devs.length ? <button type="button" className="linkbtn" aria-expanded={open} aria-controls={listId}
+          onClick={() => setOpen(!open)}>{plural(x.laptops, "laptop")}<Icon name="down" size={14}
+            style={{ marginLeft: "4px", verticalAlign: "-2px", transform: open ? "rotate(180deg)" : "none" }} /></button>
+        : plural(x.laptops, "laptop")}{have ? <span className="small" style={{ display: "block" }}>{"Have " + have}</span> : null}</td>
       <td style={{ minWidth: "170px" }}>{owner && rule === "auto" && !x.held && (x.stopped_utc || soon) ? (
         <span>{st}<span style={{ display: "block" }}><ActButton className="linkbtn small" label="Give to everyone now"
           run={() => api("POST", "/api/admin/other-updates/release", { winget_id: x.winget_id, version: x.version }).then(() => {
@@ -132,7 +138,23 @@ function OthersRow({ x, rule, owner, mayRun, load, openForm }: {
         ) : null}
       </div></td>
     </tr>
-  );
+    {open && devs.length ? <tr id={listId} className="subrow"><td colSpan={5}>
+      <table className="t sublist">
+        <thead><tr><th scope="col">Laptop</th><th scope="col">Person</th><th scope="col">Has</th><th scope="col"><span className="sr">Update</span></th></tr></thead>
+        <tbody>{devs.map((d) => <tr key={d.id}>
+          <th scope="row"><a href={"#/device/" + d.id}>{d.name || "Laptop " + d.id}</a></th>
+          <td>{d.person || <span className="muted">{"\u2013"}</span>}</td>
+          <td className="mono">{d.installed}</td>
+          <td className="acts">{mayRun && !x.held ? <ActButton className="linkbtn small" label="Update here"
+            ariaLabel={"Update " + x.name + " on " + d.name}
+            run={() => api<{ jobs: number }>("POST", "/api/admin/devices/" + d.id + "/other-updates", { winget_ids: [x.winget_id] }).then((r) => {
+              toast(r.jobs ? x.name + " update asked on " + d.name : x.name + " is already being updated on " + d.name); load();
+            })} /> : null}</td>
+        </tr>)}</tbody>
+      </table>
+      {x.laptops > devs.length ? <p className="small muted">{"The first " + devs.length + " of " + x.laptops + " laptops."}</p> : null}
+    </td></tr> : null}
+  </>);
 }
 
 export function StorePage({ params }: { params: Record<string, string> }) {

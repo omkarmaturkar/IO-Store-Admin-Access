@@ -629,3 +629,7 @@ pre.code.out{display:block;margin:6px 0 0;padding:10px 12px;border-radius:8px;ba
 .crumbrow{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
 .crumbrow .crumb{margin:0}
 .backbtn{padding-left:8px}
+/* rc.48: the laptops under an app (IO Store page, Other apps with a newer version) */
+tr.subrow>td{padding-top:0}
+.t.sublist{margin:2px 0 10px;font-size:13px}
+.t.sublist th,.t.sublist td{padding:6px 10px}
