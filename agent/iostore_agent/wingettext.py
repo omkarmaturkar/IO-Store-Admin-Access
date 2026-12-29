@@ -270,7 +270,7 @@ _SHOW_RANK = {k: n for n, k in enumerate(_SHOW_ORDER)}
 _FIELDS = {"version": "version", "publisher": "publisher", "publisher url": "publisher_url", "author": "author",
            "moniker": "moniker", "description": "description", "homepage": "homepage", "license": "license",
            "release notes": "release_notes", "release notes url": "release_notes_url", "tags": "tags",
-           "installer type": "installer_type", "release date": "release_date"}
+           "installer type": "installer_type", "release date": "release_date", "installer url": "installer_url"}
 _MULTI = {"description": 2000, "release_notes": 3000}     # fields kept with their lines (longest kept)
 SHOW_TAGS_MAX = 20
 
@@ -278,7 +278,8 @@ SHOW_TAGS_MAX = 20
 def parse_show(output: str) -> dict:
     """The package details of "winget show": {"name", "id", "version", "publisher", "publisher_url", "author",
     "moniker", "description", "homepage", "license", "release_notes", "release_notes_url", "tags" (a list),
-    "installer_type", "release_date"} (only what winget printed). description and release_notes keep their lines."""
+    "installer_type", "release_date", "installer_url"} (only what winget printed; the first installer's). description and
+    release_notes keep their lines."""
     out: dict = {}
     cur, rank = None, -1
     lines: dict[str, list[str]] = {}

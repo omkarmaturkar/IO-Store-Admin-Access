@@ -24,6 +24,8 @@ import time
 import urllib.parse
 import urllib.request
 
+from . import netsafe
+
 SEARCH_URL = "https://storeedgefd.dsx.mp.microsoft.com/v9.0/search"
 TIMEOUT = 8
 JSON_MAX = 3 * 1024 * 1024
@@ -120,7 +122,7 @@ def _sized(url: str) -> list[str]:
 
 def _get(url: str, limit: int, accept: str) -> tuple[bytes, str]:
     req = urllib.request.Request(url, headers={"Accept": accept, "User-Agent": "IOStore/5 (+logo for an IT app catalog)"})
-    with urllib.request.urlopen(req, timeout=TIMEOUT) as r:          # noqa: S310 - fixed https addresses only
+    with netsafe.urlopen(req, timeout=TIMEOUT, hosts=IMAGE_HOSTS + (urllib.parse.urlsplit(SEARCH_URL).hostname,)) as r:
         data = r.read(limit + 1)
         return data, str(r.headers.get("Content-Type") or "")
 

@@ -89,6 +89,7 @@
     if (typeof bytes !== "number" || bytes < 0) return "";
     if (bytes < 1048576) return Math.max(1, Math.round(bytes / 1024)) + " KB";
     var mb = bytes / 1048576;
+    if (mb >= 1024) { var gb = mb / 1024; return (gb < 10 ? gb.toFixed(1) : Math.round(gb)) + " GB"; }
     return (mb < 10 ? mb.toFixed(1) : Math.round(mb)) + " MB";
   }
   function minutesText(m) {

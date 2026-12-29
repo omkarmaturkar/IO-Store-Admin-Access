@@ -2,18 +2,18 @@
 // Only IT owners see this page (the server refuses everyone else). It reads the activity log: every change in the
 // panel is logged with its IT account, every sign-in, sign-out, refused sign-in and lock on its own.
 import { useEffect, useRef, useState } from "react";
-import { api, failed } from "../lib/api";
+import { api, failed, toast } from "../lib/api";
 import { eventDetail, eventIcon } from "../lib/events";
 import { dateText, fmtNum, hm, isoDay, toDate, when } from "../lib/format";
 import { Icon } from "../lib/icons";
 import { useAlive, useNav, usePageRefresh, usePanel } from "../lib/panel";
 import type { EventRow } from "../lib/types";
-import { ChipGroup, SearchBox } from "../lib/ui";
+import { ActButton, ChipGroup, SearchBox } from "../lib/ui";
 import { PERIODS, periodDays } from "./Activity";
 
 interface Account { id: number; username: string; display_name: string; role: string; active: boolean; last_signin_utc?: string | null }
 interface SignedIn { username: string; name: string; role: string; since_utc: string; last_seen_utc: string; address: string;
-  browser: string; method: string }
+  browser: string; method: string; ref?: string; current?: boolean }
 interface ItAnswer {
   events: (EventRow & { type_text?: string })[]; total: number; counts: Record<string, number>;
   accounts: Account[]; signed_in: SignedIn[];
@@ -98,7 +98,7 @@ export function ItActivityPage({ params }: { params: Record<string, string> }) {
         {!d ? <p className="small muted">Loading...</p> : !d.signed_in.length ? <p className="small muted">Nobody</p> : (
           <div className="tablebox"><table className="t"><caption className="sr">IT accounts signed in now</caption>
             <thead><tr><th scope="col">IT account</th><th scope="col">Role</th><th scope="col">Signed in</th>
-              <th scope="col">Last used</th><th scope="col">From</th></tr></thead>
+              <th scope="col">Last used</th><th scope="col">From</th><th scope="col"><span className="sr">Sign out</span></th></tr></thead>
             <tbody>{d.signed_in.map((x, i) => (
               <tr key={x.username + i}>
                 <th scope="row"><button type="button" className="linkbtn" onClick={() => set({ who: x.username })}>{x.name}</button>
@@ -107,6 +107,12 @@ export function ItActivityPage({ params }: { params: Record<string, string> }) {
                 <td className="nw">{when(x.since_utc)}</td>
                 <td className="nw">{when(x.last_seen_utc)}</td>
                 <td>{x.address}<div className="small muted">{x.browser + (x.method === "microsoft" ? ", Microsoft sign-in" : ", password")}</div></td>
+                <td className="nw">{x.current ? <span className="small muted">You, now</span> : x.ref ? <ActButton className="btn small" label="Sign out"
+                  ariaLabel={"Sign out " + x.name + " on " + x.browser}
+                  confirm={"Sign out " + x.name + " on " + x.browser + (x.address ? " (" + x.address + ")" : "") + "? They can sign in again unless you also turn the account off or change its password."}
+                  run={() => api("POST", "/api/admin/it-activity/sign-out", { ref: x.ref }).then(() => {
+                    toast("Signed out " + x.name); return load(undefined, true);
+                  })} /> : null}</td>
               </tr>
             ))}</tbody>
           </table></div>

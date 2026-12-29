@@ -37,12 +37,13 @@ import hashlib
 import json
 import logging
 import logging.handlers
+import random
 import sys
 import threading
 import time
 from datetime import datetime, timedelta, timezone
 
-from . import VERSION, changes, laptopprefs, netcheck
+from . import VERSION, changes, laptopprefs, netcheck, sizes
 from .client import Client, ServerError
 from .local import AgentFiles, trusted_root
 from .registration import Enroller
@@ -63,6 +64,7 @@ BLOCKED_RETRY_SECONDS = 600
 MAX_DETAIL_LOOKUPS = 50
 SLOW_SECONDS = 20  # a check that takes longer is written to the log
 AWAY_PAUSE_SECONDS = 30   # while the server cannot be reached, regular reports wait this long between tries
+AWAY_JITTER_SECONDS = 60  # rc.47: plus a random 0-60 s, so laptops don't all call at the same second when it is back
 DIAGNOSE_SECONDS = 20     # how often the reason for "cannot be reached" is looked up again
 
 NET_TEXT = {"ok": "connected", "office": "not on the office network (VPN needed)", "offline": "no network",
@@ -266,6 +268,7 @@ class Agent:
         self.app = None        # answers for the IO Store app (appapi.py), made in run()
         self.store_sent = None  # the IO Store apps last told to the server (heartbeat)
         self.away_until = 0.0  # while the server cannot be reached, regular reports wait until then
+        self.measurer = sizes.Measurer()
         self.last_diagnose = 0.0
         self.net_lock = threading.Lock()
         self.kick = threading.Event()   # wakes the live link at once (network change, "Try again" in the app)
@@ -343,7 +346,7 @@ class Agent:
                 log.exception("Could not work out why the server cannot be reached")
                 state = "office"
         if state != "ok":
-            self.away_until = time.monotonic() + AWAY_PAUSE_SECONDS
+            self.away_until = time.monotonic() + AWAY_PAUSE_SECONDS + random.uniform(0, AWAY_JITTER_SECONDS)
         self.note_net(state)
         return state
 
@@ -429,6 +432,10 @@ class Agent:
                 self.state["notice"] = answer["notice"]     # kept: the app needs it when the server is away
             if self.work is not None:
                 self.work.on_heartbeat(answer)
+            measure = answer.get("measure")
+            if isinstance(measure, list) and measure and self.work is not None:
+                # rc.47: winget apps whose download size the server wants (sizes.py); in its own thread
+                self.measurer.start(measure[:sizes.MAX_IDS], self.work.x, lambda d: self._post("/api/agent/sizes", d))
 
     def flush(self) -> None:
         for _ in range(20):
@@ -493,7 +500,9 @@ class Agent:
                     continue
                 self.note_failure(exc)
                 pause = min(60.0, (pause or 2.5) * 2)
-                self._pause(stop, pause)
+                # rc.47: spread out (half to one and a half times), so the laptops that lost the server at the same
+                # moment don't all come back in the same second when it is there again
+                self._pause(stop, pause * random.uniform(0.5, 1.5))
                 continue
             except Exception:  # noqa: BLE001
                 log.exception("Live connection problem")

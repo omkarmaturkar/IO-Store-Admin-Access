@@ -186,7 +186,7 @@ def run_checks(args, cfg, db, users, pw):
 
     # ---------------------------------------------------------------- sign-in rules
     st, _, js = c.login(owner_name, "wrong-password-123")
-    check("Wrong password is refused", st == 401 and js and "Wrong" in js.get("error", ""))
+    check("Wrong password is refused", st == 401 and js and js.get("error", "").startswith("Sign-in failed."))
 
     st, _, _ = c.call("POST", "/api/auth/login", None, raw=b"username=x", headers={"Content-Type": "text/plain"})
     check("Sign-in without JSON is refused (415)", st == 415)
@@ -258,8 +258,11 @@ def run_checks(args, cfg, db, users, pw):
     lk = Client(base)
     statuses = [lk.login(lock_name, f"bad-password-{i}-xyz")[0] for i in range(int(cfg["login_max_failures"]))]
     st, _, js = lk.login(lock_name, pw["lock"])
-    check("Account locks after repeated wrong passwords", statuses[-1] == 423 and st == 423,
-          f"answers {statuses + [st]}")
+    with db.conn() as conn:
+        locked = conn.execute("SELECT locked_until FROM it_users WHERE username=?", (lock_name,)).fetchone()[0]
+    check("Account locks after repeated wrong passwords (the page says only: Sign-in failed, also for the right password)",
+          bool(locked) and statuses[-1] == 401 and st == 401 and (js or {}).get("error", "").startswith("Sign-in failed."),
+          f"answers {statuses + [st]}, locked until {locked}")
 
     # ---------------------------------------------------------------- idle sign-out
     result = security.sign_in(db, cfg, security.AddressLimiter(), viewer_name, pw["viewer"], "selftest", "selftest")
@@ -295,7 +298,7 @@ def run_checks(args, cfg, db, users, pw):
     srv = HTTPServer(("127.0.0.1", 0), _Receiver)
     threading.Thread(target=srv.handle_request, daemon=True).start()
     msg = alerts.build_message("Self-test alert", "Only a test.", [("Laptop", "IOTPL000PC000")], severity="alert")
-    ok, info = alerts.post_json(f"http://127.0.0.1:{srv.server_address[1]}/hook", msg, timeout=10)
+    ok, info = alerts.post_json(f"http://127.0.0.1:{srv.server_address[1]}/hook", msg, timeout=10, local_ok=True)
     srv.server_close()
     got = _Receiver.got[0] if _Receiver.got else {}
     att = (got.get("attachments") or [{}])[0]

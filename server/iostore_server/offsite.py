@@ -44,7 +44,7 @@ import urllib.request
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from . import audit
+from . import audit, netsafe
 from .db import Database, now_utc, parse_utc
 
 log = logging.getLogger("iostore.offsite")
@@ -312,7 +312,7 @@ def _call(g, method: str, url: str, body=None, headers: dict | None = None, auth
     for attempt in range(4):
         req = urllib.request.Request(full, data=data, method=method, headers=hdrs)
         try:
-            with urllib.request.urlopen(req, timeout=timeout) as r:
+            with netsafe.urlopen(req, timeout=timeout, local_ok=getattr(g, "local", False)) as r:
                 raw = r.read()
                 return r.status, (json.loads(raw) if raw[:1] in (b"{", b"[") else {})
         except urllib.error.HTTPError as exc:
@@ -448,7 +448,9 @@ def build_copy(db: Database, cfg, work: Path, pub: str) -> tuple[Path, list[str]
     stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
     out = work / f"iostore-copy-{stamp}.iosb"
     from . import VERSION
-    seal_file(tar_path, out, pub, {"version": VERSION, "server": cfg["base_url"], "database": newest.name})
+    log_seal = (audit.seal(db) or {}).get("text", "")      # rc.47: the activity log's seal goes off the VM too
+    seal_file(tar_path, out, pub, {"version": VERSION, "server": cfg["base_url"], "database": newest.name,
+                                   "log_seal": log_seal})
     tar_path.unlink(missing_ok=True)
     return out, names
 
@@ -561,7 +563,7 @@ def fetch_missing_installers(db: Database, cfg) -> dict:
             continue
         path.parent.mkdir(parents=True, exist_ok=True)
         tmp = path.with_name(path.name + ".part")
-        with urllib.request.urlopen(url, timeout=600) as resp, open(tmp, "wb") as f:
+        with netsafe.urlopen(url, timeout=600, local_ok=getattr(g, "local", False)) as resp, open(tmp, "wb") as f:
             h = hashlib.sha256()
             while True:
                 block = resp.read(1 << 20)

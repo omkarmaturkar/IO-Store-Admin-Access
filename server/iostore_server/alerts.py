@@ -15,6 +15,7 @@ import urllib.error
 import urllib.request
 from urllib.parse import urlsplit
 
+from . import netsafe
 from .db import Database, now_utc, utc_in
 
 log = logging.getLogger("iostore.alerts")
@@ -78,14 +79,16 @@ def build_message(title: str, text: str = "", facts: list[tuple[str, str]] | Non
     }
 
 
-def post_json(url: str, payload: dict, timeout: int = 15) -> tuple[bool, str]:
-    """Send JSON to a URL. Returns (accepted, short message)."""
+def post_json(url: str, payload: dict, timeout: int = 15, local_ok: bool = False) -> tuple[bool, str]:
+    """Send JSON to a Teams Workflows link (netsafe: only to logic.azure.com or powerplatform.com, on the internet;
+    local_ok: a test server on this computer, for the self-tests). Returns (accepted, short message)."""
     data = json.dumps(payload, ensure_ascii=False).encode("utf-8")
     req = urllib.request.Request(url, data=data, method="POST",
                                  headers={"Content-Type": "application/json; charset=utf-8",
                                           "User-Agent": "IOStore-Server"})
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
+        with netsafe.urlopen(req, timeout=timeout, hosts=None if local_ok else ALLOWED_HOST_ENDINGS,
+                             local_ok=local_ok) as resp:
             code = resp.status
             return (200 <= code < 300), f"HTTP {code}"
     except urllib.error.HTTPError as exc:

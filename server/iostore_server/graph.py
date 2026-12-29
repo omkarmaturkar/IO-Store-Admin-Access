@@ -28,7 +28,7 @@ import urllib.parse
 import urllib.request
 from datetime import datetime, timedelta, timezone
 
-from . import audit, security
+from . import audit, netsafe, security
 from .db import Database, now_utc
 
 log = logging.getLogger("iostore.graph")
@@ -206,8 +206,14 @@ class Graph:
                  timeout: int = 30):
         self.tenant, self.client_id, self.secret = tenant, client_id, secret
         self.login, self.api, self.timeout = login, api, timeout
+        # a test server on this computer only for demo data (_bases); everything else: internet https (netsafe)
+        self.local = login.startswith("http://127.0.0.1:") or api.startswith("http://127.0.0.1:")
         self._token: str | None = None
         self._expires = 0.0
+
+    def open(self, req, timeout: float | None = None):
+        """Every call to Microsoft goes through netsafe (rc.47): https on the internet only, redirects checked."""
+        return netsafe.urlopen(req, timeout=self.timeout if timeout is None else timeout, local_ok=self.local)
 
     def token(self) -> str:
         if self._token and time.time() < self._expires - 120:
@@ -220,7 +226,7 @@ class Graph:
                                      headers={"Content-Type": "application/x-www-form-urlencoded"})
         for attempt in range(len(NET_WAITS) + 1):
             try:
-                with urllib.request.urlopen(req, timeout=self.timeout) as r:
+                with self.open(req) as r:
                     data = json.loads(r.read() or b"{}")
                 break
             except urllib.error.HTTPError as exc:
@@ -245,7 +251,7 @@ class Graph:
             req = urllib.request.Request(url, headers={"Authorization": "Bearer " + self.token(),
                                                        "Accept": "application/json"})
             try:
-                with urllib.request.urlopen(req, timeout=self.timeout) as r:
+                with self.open(req) as r:
                     return json.loads(r.read() or b"{}")
             except urllib.error.HTTPError as exc:
                 if exc.code in (429, 503, 504) and attempt - net < 3:

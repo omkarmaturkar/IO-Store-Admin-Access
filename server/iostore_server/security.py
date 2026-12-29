@@ -30,12 +30,21 @@ MIN_PASSWORD = 12
 
 
 class AuthError(Exception):
-    """A sign-in problem that can be shown to the person signing in."""
+    """A sign-in problem that can be shown to the person signing in. reason: what really happened, for the activity
+    log only (IT sees it there; the page shows the message)."""
 
-    def __init__(self, message: str, status: int = 401, code: str = ""):
+    def __init__(self, message: str, status: int = 401, code: str = "", reason: str = ""):
         super().__init__(message)
         self.status = status
         self.code = code
+        self.reason = reason or message
+
+
+# rc.47: every refused password sign-in shows this one text, with the same answer code, whatever the reason (no
+# such account, wrong password, the account locked, turned off or Microsoft only), so nobody learns from the page
+# which usernames exist. The activity log keeps the real reason for IT.
+SIGNIN_FAILED = ("Sign-in failed. The username or password may be wrong, the account may be locked for a few "
+                 "minutes after many tries, or it may sign in with Microsoft only.")
 
 
 # --------------------------------------------------------------------------- passwords
@@ -322,26 +331,29 @@ def sign_in(db: Database, cfg, limiter: AddressLimiter, username: str, password:
     """Check a username and password. Raises AuthError with a message to show."""
     username = (username or "").strip()
     if limiter.blocked(address):
-        raise AuthError("Too many failed sign-ins from this computer. Wait 10 minutes.", 429)
+        raise AuthError("Too many failed sign-ins from this computer. Wait 10 minutes.", 429,
+                        reason="too many failed sign-ins from this address")
+
+    def refused(reason: str, code: str = "") -> AuthError:
+        limiter.failed(address)          # every refusal counts the same, so the address limit tells nothing either
+        return AuthError(SIGNIN_FAILED, 401, code, reason)
+
     if not username or not password or len(password) > 256:
-        limiter.failed(address)
-        raise AuthError("Wrong username or password.")
+        raise refused("username or password missing or too long")
 
     with db.conn() as c:
         row = c.execute("SELECT * FROM it_users WHERE username=?", (username,)).fetchone()
 
     if row is None:
         verify_password(password, _DUMMY_HASH)
-        limiter.failed(address)
-        raise AuthError("Wrong username or password.")
+        raise refused("no IT account has this username")
 
     locked_until = parse_utc(row["locked_until"])
     if locked_until and locked_until > parse_utc(now_utc()):
         verify_password(password, _DUMMY_HASH)
-        raise AuthError("This account is locked for a few minutes after too many wrong passwords.", 423)
+        raise refused("the account is locked for a few minutes after too many wrong passwords", "locked")
 
     if not verify_password(password, row["pw_hash"]):
-        limiter.failed(address)
         fails = int(row["failed_count"]) + 1
         lock = None
         if fails >= int(cfg["login_max_failures"]):
@@ -351,14 +363,14 @@ def sign_in(db: Database, cfg, limiter: AddressLimiter, username: str, password:
             c.execute("UPDATE it_users SET failed_count=?, locked_until=COALESCE(?, locked_until) WHERE id=?",
                       (fails, lock, row["id"]))
         if lock:
-            raise AuthError("Wrong password. The account is now locked for "
-                            f"{cfg['login_lock_minutes']} minutes.", 423)
-        raise AuthError("Wrong username or password.")
+            raise refused(f"wrong password; the account is now locked for {cfg['login_lock_minutes']} minutes",
+                          "now_locked")
+        raise refused("wrong password")
 
     if not row["active"]:
-        raise AuthError("This account is turned off. Ask the IT owner.", 403)
+        raise refused("the account is turned off", "turned_off")
     if not row["password_login"]:
-        raise AuthError("This account signs in with Microsoft only. Use the Sign in with Microsoft button.", 403)
+        raise refused("the account signs in with Microsoft only", "microsoft_only")
 
     limiter.clear(address)
     return _new_session(db, cfg, row, "password", address, user_agent)
@@ -472,13 +484,43 @@ def end_sessions_of_gone_accounts(db: Database, users: list[dict]) -> list[dict]
     return ended
 
 
+REF_LEN = 16          # a sign-in's reference: the start of its token's SHA-256 (the token itself is never shown)
+
+
+def session_ref(th: str) -> str:
+    return str(th or "")[:REF_LEN]
+
+
 def list_sessions(db: Database, user_id: int, current_token: str | None) -> list[dict]:
     current = token_hash(current_token) if current_token else ""
     with db.conn() as c:
         rows = c.execute("SELECT * FROM sessions WHERE user_id=? ORDER BY last_seen_utc DESC", (user_id,)).fetchall()
     return [{"started_utc": r["created_utc"], "last_seen_utc": r["last_seen_utc"], "ip": r["ip"],
-             "browser": _browser(r["user_agent"] or ""), "method": r["method"], "current": r["token_hash"] == current}
+             "browser": _browser(r["user_agent"] or ""), "method": r["method"], "current": r["token_hash"] == current,
+             "ref": session_ref(r["token_hash"])}
             for r in rows]
+
+
+def end_session_by_ref(db: Database, ref: str, user_id: int | None = None) -> dict | None:
+    """End one sign-in by its reference (rc.47: Sign out on one device). user_id: only that account's sign-ins (a
+    person's own list); None: any account's (an IT owner, IT activity). Returns what was ended, or None."""
+    ref = str(ref or "").strip().lower()
+    if not re.fullmatch(r"[0-9a-f]{%d}" % REF_LEN, ref):
+        return None
+    with db.tx() as c:
+        sql = ("SELECT s.token_hash, s.ip, s.user_agent, s.user_id, u.username, u.display_name FROM sessions s "
+               "JOIN it_users u ON u.id = s.user_id WHERE s.token_hash LIKE ?")
+        args: list = [ref + "%"]
+        if user_id is not None:
+            sql += " AND s.user_id=?"
+            args.append(user_id)
+        rows = c.execute(sql, tuple(args)).fetchall()
+        if len(rows) != 1:
+            return None
+        r = rows[0]
+        c.execute("DELETE FROM sessions WHERE token_hash=?", (r["token_hash"],))
+    return {"user_id": r["user_id"], "username": r["username"], "name": r["display_name"], "address": r["ip"] or "",
+            "browser": _browser(r["user_agent"] or "")}
 
 
 def _browser(ua: str) -> str:

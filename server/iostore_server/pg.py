@@ -471,21 +471,38 @@ def create_database(target: PgTarget) -> bool:
     return True
 
 
-def rename_database(c, old: str, new: str, tries: int = 40) -> None:
+def rename_database(c, old: str, new: str, tries: int = 120) -> None:
     """Rename a database (c: an autocommit connection to the postgres database). Its other connections are ended
     first; pg_terminate_backend does not wait for them to close, so a rename that finds one still closing
-    (55006, "being accessed by other users") is tried again, for up to about 10 seconds."""
+    (55006, "being accessed by other users") is tried again, for up to about 30 seconds. While it is renamed no
+    new connection is let in (ALLOW_CONNECTIONS false, when the account may set it): a program that connects again
+    at once, or PostgreSQL's own autovacuum, can't keep it busy (rc.46: fresh-start failed once on the build PC)."""
     import time
-    for i in range(tries):
-        c.execute("SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname=%s AND pid <> pg_backend_pid()",
-                  (old,))
-        try:
-            c.execute(f'ALTER DATABASE "{old}" RENAME TO "{new}"')
-            return
-        except Exception as exc:  # noqa: BLE001 - only "in use" is waited for
-            if getattr(exc, "sqlstate", "") != "55006" or i == tries - 1:
-                raise
-            time.sleep(0.25)
+    closed = False
+    try:
+        c.execute(f'ALTER DATABASE "{old}" WITH ALLOW_CONNECTIONS false')
+        closed = True
+    except Exception:  # noqa: BLE001 - not allowed for this account: renamed as before
+        pass
+    name = old
+    try:
+        for i in range(tries):
+            c.execute("SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname=%s AND pid <> pg_backend_pid()",
+                      (old,))
+            try:
+                c.execute(f'ALTER DATABASE "{old}" RENAME TO "{new}"')
+                name = new
+                return
+            except Exception as exc:  # noqa: BLE001 - only "in use" is waited for
+                if getattr(exc, "sqlstate", "") != "55006" or i == tries - 1:
+                    raise
+                time.sleep(0.25)
+    finally:
+        if closed:
+            try:
+                c.execute(f'ALTER DATABASE "{name}" WITH ALLOW_CONNECTIONS true')
+            except Exception:  # noqa: BLE001
+                log.warning("Could not let connections into %s again", name)
 
 
 def drop_database(target: PgTarget) -> None:

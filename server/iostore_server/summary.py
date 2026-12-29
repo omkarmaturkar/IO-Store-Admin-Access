@@ -95,6 +95,10 @@ def facts(db: Database, cfg, golive: dict | None = None, offsite: dict | None = 
         open_items = [i["title"] for i in golive["items"] if i["state"] != "done"]
         out.append(("Go-live checks", f"{golive['done']} of {golive['total']} done"
                     + ("; open: " + "; ".join(open_items[:8]) if open_items else "")))
+    sl = audit.seal(db)
+    if sl:
+        out.append(("Activity log seal", f"{sl['text']} (keep this email: Settings, Security, Activity log check "
+                                         "uses it later to prove that no row up to this one was rewritten)"))
     start, end = (now + IST - timedelta(days=7)), now + IST
     title = f"Weekly summary, {start.strftime('%d %b')} to {end.strftime('%d %b %Y')}"
     return title, out

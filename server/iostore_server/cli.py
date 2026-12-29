@@ -29,6 +29,7 @@ Commands:
 from __future__ import annotations
 
 import argparse
+import json
 import getpass
 import logging
 import logging.handlers
@@ -187,10 +188,41 @@ def cmd_verify_log(args) -> int:
     cfg, db = _open(args)
     result = audit.verify(db)
     if result["ok"]:
-        print(f"OK activity log chain is whole ({result['checked']} events)")
+        sl = audit.seal(db)
+        print(f"OK activity log chain is whole ({result['checked']} events)" + (f", seal: {sl['text']}" if sl else ""))
         return 0
     print(f"FAIL activity log: {result['problem']} (first bad event {result['first_bad_seq']})")
     return 2
+
+
+def cmd_panel_networks(args) -> int:
+    """rc.47: who can open the admin panel. Without options: show the list. --standard: back to the private
+    networks (the way back if a list ever shut IT out)."""
+    from . import panelnet
+    cfg, db = _open(args)
+    if args.standard:
+        nets = panelnet.set_standard(db, "command line on the server")
+        print("OK the admin panel opens from the standard networks again: " + ", ".join(nets))
+        return 0
+    if args.set:
+        try:
+            nets = panelnet.parse(args.set)
+        except panelnet.GateError as exc:
+            print(f"FAIL {exc}")
+            return 1
+        if not nets:
+            print("FAIL no network given (use --standard for the standard)")
+            return 1
+        before = panelnet.networks(db)
+        db.set_setting(panelnet.KEY, json.dumps(nets), "command line on the server")
+        audit.record(db, "SETTINGS_CHANGED", "Who can open the admin panel: " + ", ".join(nets), severity="warn",
+                     actor="command line on the server", details={"panel_networks": nets, "was": before})
+        print("OK the admin panel opens from: " + ", ".join(nets) + " (and this VM itself)")
+        return 0
+    saved = panelnet.stored(db)
+    print("The admin panel opens from: " + ", ".join(saved or panelnet.STANDARD)
+          + ("" if saved else " (the standard)") + " and this VM itself")
+    return 0
 
 
 def cmd_backup_now(args) -> int:
@@ -491,6 +523,9 @@ def main(argv: list[str] | None = None) -> int:
     add("list-users", cmd_list_users, "show IT accounts")
     add("verify-log", cmd_verify_log, "check the activity log chain")
     add("backup-now", cmd_backup_now, "make a backup now")
+    p = add("panel-networks", cmd_panel_networks, "show or set the networks the admin panel opens from")
+    p.add_argument("--standard", action="store_true", help="back to the standard (the private networks)")
+    p.add_argument("--set", default="", help="the networks, separated by spaces (for example \"10.49.18.0/24 172.30.30.1\")")
     add("set-teams", cmd_set_teams, "set the Teams Workflows link")
     p = add("demo-data", cmd_demo_data, "make demo data in a folder whose name contains 'demo'")
     p.add_argument("--copy-users-from", default=None, help="data folder to copy the IT accounts from")

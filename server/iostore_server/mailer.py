@@ -407,7 +407,7 @@ def send_mail(g: graph.Graph, sender: str, to: list[str], subject: str, content:
         req = urllib.request.Request(url, data=body, method="POST", headers={
             "Authorization": "Bearer " + g.token(), "Content-Type": "application/json"})
         try:
-            with urllib.request.urlopen(req, timeout=g.timeout) as r:
+            with g.open(req) as r:
                 if r.status in (200, 202):
                     return
                 raise MailError(f"Microsoft Graph answered {r.status}.")

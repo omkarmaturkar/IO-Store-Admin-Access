@@ -202,7 +202,7 @@ def main() -> int:
         st2, _, js = Client(base).call("POST", "/api/auth/login", {"username": f"selftest-renamed-{tag}", "password": pw_pw},
                                        csrf=False)
         check("When password sign-in is turned off, the password stops working",
-              st == 200 and st2 == 403 and "Microsoft only" in js.get("error", ""))
+              st == 200 and st2 == 401 and "Microsoft only" in js.get("error", ""))
 
         # For this one check the other owners are made Microsoft-only for a moment, then put back exactly.
         try:

@@ -30,7 +30,7 @@ import urllib.parse
 import urllib.request
 from urllib.parse import urlsplit
 
-from . import graph
+from . import graph, netsafe
 from .db import Database
 
 PENDING_SECONDS = 600
@@ -133,7 +133,7 @@ def finish(db: Database, cfg, state: str, cookie_state: str, code: str) -> dict:
     req = urllib.request.Request(f"{login}/{s['tenant_id']}/oauth2/v2.0/token", data=body, method="POST",
                                  headers={"Content-Type": "application/x-www-form-urlencoded"})
     try:
-        with urllib.request.urlopen(req, timeout=30) as r:
+        with netsafe.urlopen(req, timeout=30, local_ok=login.startswith("http://127.0.0.1:")) as r:
             data = json.loads(r.read() or b"{}")
     except urllib.error.HTTPError as exc:
         text = exc.read().decode("utf-8", "replace")

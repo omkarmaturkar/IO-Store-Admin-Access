@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 import threading
 
 from . import alertq, alerts, live, mailer
@@ -285,6 +286,44 @@ def selftest_end(db: Database, tid: int, grace_seconds: int = 120) -> None:
     with db.tx() as c:
         c.execute("UPDATE selftests SET ended_utc=MIN(until_utc, ?) WHERE id=? AND ended_utc IS NULL",
                   (utc_in(minutes=max(0, grace_seconds) / 60), tid))
+
+
+SEAL_HEX = 16      # the hash characters a seal shows (64 bits: enough to prove a row was not rewritten)
+SEAL_RE = re.compile(r"(?:row\s*)?#?(\d{1,12})\D{1,12}?([0-9a-fA-F]{12,64})")
+
+
+def seal(db: Database) -> dict | None:
+    """The newest row's number and the start of its hash (rc.47): a 'seal' of the whole log up to it. It goes off
+    the VM in the weekly summary email and in the encrypted copy to SharePoint, so a seal kept there proves later
+    that the rows up to it were not rewritten, even by someone in full control of the VM (check_seal)."""
+    with db.conn() as c:
+        row = c.execute("SELECT seq, ts_utc, hash FROM events ORDER BY seq DESC LIMIT 1").fetchone()
+    if row is None:
+        return None
+    short = str(row["hash"])[:SEAL_HEX]
+    return {"seq": int(row["seq"]), "ts_utc": row["ts_utc"], "hash": short, "text": f"row {row['seq']} {short}"}
+
+
+def check_seal(db: Database, text: str) -> dict:
+    """Is a seal from earlier (copied from an email) still true for the log as it is now?"""
+    m = SEAL_RE.search(str(text or ""))
+    if not m:
+        return {"ok": False, "problem": "This does not look like a seal (for example: row 12345 4f3a9b21c0d7e8f6)."}
+    seq, want = int(m.group(1)), m.group(2).lower()
+    with db.conn() as c:
+        row = c.execute("SELECT hash, ts_utc FROM events WHERE seq=?", (seq,)).fetchone()
+        first = c.execute("SELECT MIN(seq) FROM events").fetchone()[0]
+    if row is None:
+        if first is not None and seq < int(first):
+            return {"ok": None, "seq": seq, "problem": f"Row {seq} is older than the rows the log keeps (the oldest "
+                    f"kept is {first}, see Settings, Backups, Keep the activity log). It can be checked in a backup."}
+        return {"ok": False, "seq": seq, "problem": f"Row {seq} is not in the activity log."}
+    if not str(row["hash"]).lower().startswith(want):
+        return {"ok": False, "seq": seq, "problem": f"Row {seq} was rewritten: its seal does not match any more."}
+    whole = verify(db)
+    if not whole["ok"]:
+        return {"ok": False, "seq": seq, "problem": "The seal matches, but the chain is broken: " + str(whole["problem"])}
+    return {"ok": True, "seq": seq, "ts_utc": row["ts_utc"], "checked": whole["checked"]}
 
 
 def verify(db: Database) -> dict:

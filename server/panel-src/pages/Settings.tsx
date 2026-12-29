@@ -7,7 +7,7 @@ import { useAlive, useNav, usePanel } from "../lib/panel";
 import { ActButton, Area, Buttons, CopyButton, Field, PageHead, Pwd, Select, Tick, Txt } from "../lib/ui";
 import { Accounts, AdminTime, AppUpdates, MyAccount, OtherApps, RequestRules } from "./SettingsMore";
 import { Card, SaveForm, useFields } from "./settingsKit";
-import type { Settings } from "./SettingsMore";
+import type { PanelNetworks, Settings } from "./SettingsMore";
 
 const SETTINGS_SECTIONS: { key: string; label: string; owner?: boolean; approver?: boolean }[] = [
   { key: "organization", label: "Organization", owner: true },
@@ -583,24 +583,72 @@ function KnownAccounts({ s }: { s: Settings }) {
   );
 }
 
+// rc.47: the panel's gate. Laptops' own part of the server is never gated (they prove themselves with their key).
+function PanelGate({ s }: { s: Settings }) {
+  const [pn, setPn] = useState<PanelNetworks | undefined>(s.panel_networks);
+  const [text, setText] = useState(pn && !pn.standard ? pn.networks.join("\n") : "");
+  if (!pn) return null;
+  return (
+    <Card title="Who can open the admin panel" intro={"The panel opens only from these networks: the office network and VPN, never the " +
+      "internet. Laptops always reach their own part of the server, whatever is listed here. You can't save a list that leaves out " +
+      "your own address. If a list ever shuts IT out, run sudo iostore panel-networks --standard on the VM."}>
+      <dl className="kv">
+        <dt>Opens from</dt><dd>{pn.networks.join(", ")}{pn.standard ? <span className="muted">{" (the standard: the private networks)"}</span> : null}</dd>
+        <dt>Your address</dt><dd className="mono">{pn.your_address}{pn.your_address_allowed ? "" : <span className="bad">{" (not in the list)"}</span>}</dd>
+      </dl>
+      <SaveForm run={() => api<PanelNetworks>("POST", "/api/admin/settings/panel-networks", { networks: text }).then((d) => {
+        setPn(d); setText(d.standard ? "" : d.networks.join("\n"));
+        toast(d.standard ? "Saved: the standard networks" : "Saved");
+      })}>{(saving) => <>
+        <Field label="Networks" hint={"One per line, for example 10.49.18.0/24 or 172.30.30.1. Empty: the standard (" +
+          pn.standard_networks.join(", ") + "). At most " + pn.max + "."}>
+          <Area rows={4} maxLength={1200} spellCheck="false" value={text} onChange={setText} placeholder={pn.standard_networks.join("\n")} />
+        </Field>
+        <Buttons><button type="submit" className="btn primary" disabled={saving}>Save</button></Buttons>
+      </>}</SaveForm>
+    </Card>
+  );
+}
+
+interface Seal { seq: number; hash: string; text: string; ts_utc: string }
 function Security({ s, owner }: { s: Settings | null; owner: boolean }) {
   const [out, setOut] = useState<{ text: string; ok: boolean } | null>(null);
+  const [seal, setSeal] = useState<Seal | null>(null);
+  const [sealText, setSealText] = useState("");
+  const [sealOut, setSealOut] = useState<{ text: string; ok: boolean } | null>(null);
   return <>
     <GoLiveChecks owner={owner} />
     {owner && s ? <PasswordAlert s={s} /> : null}
     {owner && s ? <KnownAccounts s={s} /> : null}
+    {owner && s ? <PanelGate s={s} /> : null}
     <Card title="Activity log check" intro={"Checks that no row of the activity log was changed or deleted. Each row is " +
       "chained to the one before it, so any change breaks the chain."}>
-      <Buttons><ActButton className="btn" label="Check the activity log" run={() => api<{ ok: boolean; checked: number; problem?: string }>("GET", "/api/admin/events/verify").then((r) => {
+      <Buttons><ActButton className="btn" label="Check the activity log" run={() => api<{ ok: boolean; checked: number; problem?: string; seal?: Seal | null }>("GET", "/api/admin/events/verify").then((r) => {
         setOut({ ok: r.ok, text: r.ok ? "All " + r.checked + " rows checked. Nothing was changed or deleted." : "Problem found: " + r.problem + " A red alert was recorded." });
+        if (r.seal) setSeal(r.seal);
       })} /></Buttons>
       <div className={out ? "msg show " + (out.ok ? "ok" : "bad") : "msg"}>{out ? out.text : null}</div>
+      {seal ? <dl className="kv"><dt>Seal now</dt><dd><span className="mono">{seal.text}</span>
+        <span className="muted">{" (" + when(seal.ts_utc) + ")"}</span> <CopyButton value={seal.text} /></dd></dl> : null}
+      <p className="small muted">{"A seal is the newest row's number and the start of its hash. It leaves this server in the weekly summary " +
+        "email and in the encrypted copy on SharePoint. Paste a seal from there to prove no row up to it was rewritten, even by someone " +
+        "in full control of the server."}</p>
+      <SaveForm run={() => api<{ ok: boolean | null; problem?: string; seq?: number; checked?: number }>("POST", "/api/admin/events/check-seal", { seal: sealText }).then((r) => {
+        setSealOut({ ok: r.ok === true, text: r.ok ? "Row " + r.seq + " matches its seal and the chain is whole (" + r.checked + " rows)." :
+          (r.problem || "Not checked.") + (r.ok === false && r.seq != null ? " A red alert was recorded." : "") });
+      })}>{(saving) => <>
+        <Field label="Check a seal" hint="For example: row 12345 4f3a9b21c0d7e8f6">
+          <Txt value={sealText} onChange={setSealText} maxLength={200} placeholder="row 12345 4f3a9b21c0d7e8f6" /></Field>
+        <Buttons><button type="submit" className="btn" disabled={saving || !sealText.trim()}>Check the seal</button></Buttons>
+      </>}</SaveForm>
+      <div className={sealOut ? "msg show " + (sealOut.ok ? "ok" : "bad") : "msg"}>{sealOut ? sealOut.text : null}</div>
     </Card>
     <Card title="Sign-in rules" intro="How the panel protects IT accounts.">
       <dl className="kv">
         <dt>Idle sign-out</dt><dd>{"after " + (s ? s.server.session_idle_minutes : 30) + " minutes without activity"}</dd>
         <dt>Longest sign-in</dt><dd>12 hours, then sign in again</dd>
         <dt>Wrong passwords</dt><dd>5 in a row lock the account for 15 minutes; 20 from one address block that address</dd>
+        <dt>Refused sign-ins</dt><dd>one message for every reason (no such account, wrong password, locked), so nobody learns which usernames exist; the activity log keeps the real reason</dd>
         <dt>Passwords</dt><dd>at least 12 characters, stored only as a slow one-way hash (scrypt)</dd>
         <dt>Microsoft sign-in</dt><dd>multi-factor and Conditional Access come from Entra ID</dd>
       </dl>

@@ -482,6 +482,27 @@ def update_source(timeout: int = 600) -> dict:
     return {"ok": code == 0, "exit_code": code, "message": _ended_text(code), "output": out}
 
 
+def installer_info(winget_id: str, timeout: int = 120) -> dict:
+    """rc.47: the version winget offers now and its installer's link, for the download size (sizes.py). The
+    installer for everyone on a laptop first (how the IO Store installs), else the one winget picks."""
+    exe = find_winget()
+    if not exe:
+        return {"found": False, "why": "winget is not on this laptop"}
+    base = ["show", "--id", winget_id, "--exact", "--source", "winget", "--accept-source-agreements",
+            "--disable-interactivity"]
+    for extra in (["--scope", "machine"], []):
+        code, out = _run([exe] + base + extra, timeout, keep=SHOW_WHOLE)
+        if code != 0:
+            if extra:
+                continue
+            return {"found": False, "why": problem_of(code) or f"winget show ended with {code}"}
+        got = parse_show(out)
+        if got.get("installer_url"):
+            return {"found": True, "version": got.get("version", ""), "installer_url": got["installer_url"],
+                    "installer_type": got.get("installer_type", "")}
+    return {"found": False, "why": "winget shows no installer link for this package"}
+
+
 def check_winget(winget_id: str, timeout: int = 600) -> dict:
     """What winget knows about a package ID, for IT before the app goes in the IO Store (panel: Check):
     found or not (with the IDs winget does know, when not), the exact ID, name, version, publisher, and whether

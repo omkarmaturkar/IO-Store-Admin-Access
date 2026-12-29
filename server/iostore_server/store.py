@@ -40,7 +40,7 @@ import struct
 import threading
 from pathlib import Path
 
-from . import appnames, audit
+from . import appnames, appsizes, audit
 from .db import Database, now_utc
 
 CATEGORIES = ("Browsers", "Communication", "Developer tools", "Design", "Office and documents", "Utilities",
@@ -525,12 +525,15 @@ def check_app(db: Database, data: dict, app_id: int | None = None) -> dict:
 
 
 # --------------------------------------------------------------------------- catalog
-def _public(r, files: dict | None = None, installs: dict | None = None) -> dict:
+def _public(r, files: dict | None = None, installs: dict | None = None, sizes: dict | None = None) -> dict:
     f = (files or {}).get(r["file_sha256"]) if r["file_sha256"] else None
+    # rc.47: a winget app's size is the one a laptop measured (appsizes); an uploaded file's is its own
+    measured = appsizes.size_of(sizes or {}, r["winget_id"]) if r["source"] == "winget" else None
     return {
         "id": r["id"], "name": r["name"], "publisher": r["publisher"], "description": r["description"],
         "category": r["category"], "source": r["source"], "winget_id": r["winget_id"],
-        "file_sha256": r["file_sha256"], "file_name": f["file_name"] if f else None, "file_size": f["size"] if f else None,
+        "file_sha256": r["file_sha256"], "file_name": f["file_name"] if f else None,
+        "file_size": f["size"] if f else measured,
         "install_args": r["install_args"], "version": r["version"], "needs_approval": bool(r["needs_approval"]),
         "icon_sha256": r["icon_sha256"], "setup_commands": r["setup_commands"] or "",
         "cleanup_commands": r["cleanup_commands"] or "", "uninstall_commands": r["uninstall_commands"] or "",
@@ -556,7 +559,8 @@ def list_apps(db: Database, active_only: bool = False, with_tests: bool = False)
             "SELECT store_app_id, COUNT(*) AS n FROM requests WHERE kind='app' AND ok=1 GROUP BY store_app_id")}
         rows = c.execute("SELECT * FROM store_apps" + (" WHERE active=1" if active_only else "")
                          + " ORDER BY active DESC, lower(name)").fetchall()
-    out = [_public(r, files, installs) for r in rows]
+    sizes = appsizes.sizes(db)
+    out = [_public(r, files, installs, sizes) for r in rows]
     for a in out:
         a["licences_used"] = used.get(a["id"], 0)
     if tests is not None:
@@ -725,7 +729,8 @@ def visible_to(app, tester: bool) -> bool:
 def catalog_for_agent(db: Database, device_id: int | None = None) -> list[dict]:
     """What the employee app shows: the active live apps (and on a test laptop the apps being tested), without
     install details (the winget ID stays in the agent, which uses it to tell whether the app is installed).
-    installs (how many times it was installed from the IO Store), added_utc and file_size (empty for a winget app)
+    installs (how many times it was installed from the IO Store), added_utc and file_size (a winget app's: measured by a
+    laptop, appsizes; empty until then)
     feed the app's Popular and New rows and its details page; whats_new (IT's words about this version) its Updates
     page. updates: how a newer version reaches the laptops (updates.py); rollout: the newer version this laptop
     found and when it gets it by itself."""

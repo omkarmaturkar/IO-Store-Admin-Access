@@ -25,6 +25,7 @@ export interface Settings {
   backup: { time: string; keep: number; last_date?: string | null; recent: { name: string; time_local: string; size: number }[] };
   security?: { password_alert: boolean };
   known_accounts?: { names: string[]; max: number; standard?: boolean };
+  panel_networks?: PanelNetworks;
   offsite?: { on: boolean; site_url: string; folder: string; keep: number; keep_max: number; key_set: boolean; key_fingerprint: string;
     key_made_utc: string; sealed: boolean; sealed_utc: string; last_ok_utc: string; last_file: string; last_size: number;
     last_error: string; last_try_utc: string; installers: number };
@@ -447,8 +448,11 @@ export function Accounts({ s }: { s: Settings }) {
   </>;
 }
 
+export interface PanelNetworks { networks: string[]; standard: boolean; standard_networks: string[]; your_address: string;
+  your_address_allowed: boolean; max: number }
+
 // ---------------- My account
-interface Session { browser: string; current?: boolean; ip?: string; method: string; started_utc: string; last_seen_utc: string }
+interface Session { browser: string; current?: boolean; ip?: string; method: string; started_utc: string; last_seen_utc: string; ref?: string }
 export function MyAccount() {
   const { me, updateMe } = usePanel();
   const alive = useAlive();
@@ -496,14 +500,18 @@ export function MyAccount() {
         </>}</SaveForm>
       </Card>
     ) : null}
-    <Card title="Where you are signed in">
+    <Card title="Where you are signed in" intro="A sign-in you don't know, or a lost laptop or phone? Sign it out here, then change your password.">
       <div className="tablebox flat">{sessions ? (
         <table className="t">
-          <thead><tr><th scope="col">Browser</th><th scope="col">Address</th><th scope="col">Signed in with</th><th scope="col">Since</th><th scope="col">Last active</th></tr></thead>
+          <thead><tr><th scope="col">Browser</th><th scope="col">Address</th><th scope="col">Signed in with</th><th scope="col">Since</th><th scope="col">Last active</th>
+            <th scope="col"><span className="sr">Sign out</span></th></tr></thead>
           <tbody>{sessions.map((x, i) => (
-            <tr key={i}><th scope="row">{x.browser}{x.current ? <span className="small">{"  this one"}</span> : null}</th>
+            <tr key={x.ref || i}><th scope="row">{x.browser}{x.current ? <span className="small">{"  this one"}</span> : null}</th>
               <td className="mono small">{x.ip || "-"}</td><td>{x.method === "microsoft" ? "Microsoft" : "Password"}</td>
-              <td>{when(x.started_utc)}</td><td>{when(x.last_seen_utc)}</td></tr>
+              <td>{when(x.started_utc)}</td><td>{when(x.last_seen_utc)}</td>
+              <td className="nw">{x.current || !x.ref ? null : <ActButton className="btn small" label="Sign out"
+                ariaLabel={"Sign out " + x.browser + (x.ip ? " at " + x.ip : "")}
+                run={() => api("POST", "/api/auth/sessions/end", { ref: x.ref }).then(() => { toast("Signed out " + x.browser); loadSessions(); })} />}</td></tr>
           ))}</tbody>
         </table>
       ) : null}</div>

@@ -145,7 +145,8 @@ def _fresh_check(label: str, folder: Path, base: str, made: list, tag: str) -> N
           "requests, jobs, alerts and sign-ins start empty; the activity log starts with the fresh start",
           code == 0 and same and empty and after["events"] == 1 and chain["ok"]
           and last is not None and str(last["summary"]).startswith("Fresh start: a new database"),
-          f"{before} -> {after}" if code == 0 else out.strip().splitlines()[-1][:200])
+          f"{before} -> {after}" if code == 0 else
+          (" | ".join(ln for ln in out.splitlines() if ln.startswith("FAIL")) or out.strip()[-300:])[:400])
     check(f"... ({label}) the pictures IT set are kept, the laptops' are not; new rows get numbers after the kept ones",
           pics == [f"it picture {label} {tag}"] and nxt == top, f"{pics} {nxt}/{top}")
     old_events = -1

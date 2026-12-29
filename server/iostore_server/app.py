@@ -32,8 +32,8 @@ from starlette.responses import FileResponse, HTMLResponse, JSONResponse, Redire
 from starlette.routing import Mount, Route
 from starlette.staticfiles import StaticFiles
 
-from . import (VERSION, activity, admintime, adminwatch, agentapi, golive, joining, offsite, retention, summary, alertq, alerts, approvals, audit, backup, enroll, graph,
-               iconbank, itactivity, knownaccts, live, mailer, msauth, otherapps, otherupdates, people, policy, requestrules, sdnotify, security,
+from . import (VERSION, activity, admintime, adminwatch, agentapi, appsizes, golive, joining, offsite, retention, summary, alertq, alerts, approvals, audit, backup, enroll, graph,
+               iconbank, itactivity, knownaccts, live, mailer, msauth, otherapps, otherupdates, panelnet, people, policy, requestrules, sdnotify, security,
                selfapproval, selfcheck, store, updates, views)
 from .db import Database
 
@@ -99,6 +99,16 @@ class SecurityMiddleware:
         method = scope.get("method", "GET")
         headers = {k.decode("latin-1").lower(): v.decode("latin-1") for k, v in scope.get("headers", [])}
 
+        # rc.47: the panel opens only from the networks IT allows (panelnet); laptops' part is never gated
+        if not panelnet.is_open_path(path):
+            address = scope_address(scope, headers, self.cfg)
+            if not panelnet.GATE.allows(address):
+                if path.startswith("/api/"):
+                    await self._reject(send, 403, "The admin panel opens only from Info Origin's office network or VPN.")
+                else:
+                    await self._reject_page(send)
+                return
+
         limit = self.upload_bytes if path == UPLOAD_PATH else self.max_bytes
         if method in UNSAFE_METHODS:
             origin = headers.get("origin")
@@ -147,6 +157,22 @@ class SecurityMiddleware:
         await self.app(scope, limited_receive, send_with_headers)
 
     @staticmethod
+    async def _reject_page(send):
+        body = ('<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" '
+                'content="width=device-width,initial-scale=1"><title>IO Store admin panel</title></head>'
+                '<body style="font-family:Segoe UI,system-ui,sans-serif;margin:48px;max-width:560px;line-height:1.5">'
+                '<h1 style="font-size:22px">The admin panel is not open from this network</h1>'
+                '<p>It opens only from Info Origin\'s office network or VPN. Connect to the VPN and try again.</p>'
+                '</body></html>').encode("utf-8")
+        await send({"type": "http.response.start", "status": 403,
+                    "headers": [(b"content-type", b"text/html; charset=utf-8"),
+                                (b"content-length", str(len(body)).encode()),
+                                (b"cache-control", b"no-store"),
+                                (b"x-content-type-options", b"nosniff"),
+                                (b"x-frame-options", b"DENY")]})
+        await send({"type": "http.response.body", "body": body})
+
+    @staticmethod
     async def _reject(send, status: int, message: str):
         body = json.dumps({"error": message}).encode("utf-8")
         await send({"type": "http.response.start", "status": status,
@@ -158,16 +184,27 @@ class SecurityMiddleware:
 
 
 # --------------------------------------------------------------------------- helpers
-def client_address(request: Request, cfg) -> str:
-    host = request.client.host if request.client else "unknown"
+def _real_address(host: str, real_ip: str, forwarded: str, cfg) -> str:
+    """The computer's address: the connection's, or nginx's X-Real-IP when nginx (on 127.0.0.1) passed it on."""
     if cfg["behind_proxy"] and host in ("127.0.0.1", "::1"):
-        real = request.headers.get("x-real-ip") or request.headers.get("x-forwarded-for", "").split(",")[-1].strip()
+        real = real_ip or forwarded.split(",")[-1].strip()
         if real:
             try:
                 host = str(ipaddress.ip_address(real))
             except ValueError:
                 pass
     return host
+
+
+def client_address(request: Request, cfg) -> str:
+    host = request.client.host if request.client else "unknown"
+    return _real_address(host, request.headers.get("x-real-ip", ""), request.headers.get("x-forwarded-for", ""), cfg)
+
+
+def scope_address(scope, headers: dict, cfg) -> str:
+    client = scope.get("client")
+    host = client[0] if client else "unknown"
+    return _real_address(host, headers.get("x-real-ip", ""), headers.get("x-forwarded-for", ""), cfg)
 
 
 async def read_json(request: Request) -> dict:
@@ -344,10 +381,11 @@ def create_app(cfg, db: Database | None = None, start_workers: bool = True) -> S
         try:
             result = await run_in_threadpool(security.sign_in, db, cfg, limiter, username, password, address, ua)
         except security.AuthError as exc:
-            sev = "warn" if exc.status in (423, 429) else "info"
-            kind = "IT_LOCKED" if exc.status == 423 and "now locked" in str(exc) else "IT_SIGNIN_FAILED"
+            # the page gets one text for every refusal (security.SIGNIN_FAILED); the log keeps the real reason
+            sev = "warn" if exc.code in ("now_locked", "locked") or exc.status == 429 else "info"
+            kind = "IT_LOCKED" if exc.code == "now_locked" else "IT_SIGNIN_FAILED"
             await run_in_threadpool(
-                audit.record, db, kind, f"Sign-in refused for '{username[:64]}': {exc}",
+                audit.record, db, kind, f"Sign-in refused for '{username[:64]}': {exc.reason}",
                 severity=sev, actor=f"sign-in page ({address})", details={"address": address, "username": username[:64]})
             return JSONResponse({"error": str(exc)}, status_code=exc.status)
         await run_in_threadpool(
@@ -423,6 +461,23 @@ def create_app(cfg, db: Database | None = None, start_workers: bool = True) -> S
         s = await need(request)
         return JSONResponse({"sessions": await run_in_threadpool(security.list_sessions, db, s["id"],
                                                                  request.cookies.get(COOKIE))})
+
+    async def api_sessions_end_one(request: Request):
+        """rc.47: sign out one of your own sign-ins (another browser or computer), from My account."""
+        s = await need(request, csrf=True)
+        data = await read_json(request)
+        ref = text_field(data, "ref", 32)
+        if ref and request.cookies.get(COOKIE) and \
+                security.session_ref(security.token_hash(request.cookies.get(COOKIE))) == ref.strip().lower():
+            raise ApiError(400, "This is the sign-in you are using now: use Sign out at the top instead.")
+        ended = await run_in_threadpool(security.end_session_by_ref, db, ref, s["id"])
+        if not ended:
+            raise ApiError(404, "This sign-in has already ended.")
+        await run_in_threadpool(audit.record, db, "IT_SIGNOUT",
+                                f"{s['display_name']} signed out their sign-in on {ended['browser']}"
+                                + (f" ({ended['address']})" if ended["address"] else ""),
+                                actor=actor_of(s), details={"address": ended["address"], "browser": ended["browser"]})
+        return JSONResponse({"ok": True})
 
     async def api_sessions_end_others(request: Request):
         s = await need(request, csrf=True)
@@ -1019,7 +1074,31 @@ def create_app(cfg, db: Database | None = None, start_workers: bool = True) -> S
         out = await run_in_threadpool(itactivity.page, db, flt, limit, before, after)
         out["accounts"] = await run_in_threadpool(itactivity.accounts, db)
         out["signed_in"] = await run_in_threadpool(itactivity.signed_in_now, db, cfg["session_idle_minutes"])
+        mine = request.cookies.get(COOKIE)
+        here = security.session_ref(security.token_hash(mine)) if mine else ""
+        for x in out["signed_in"]:
+            x["current"] = x.get("ref") == here
         return JSONResponse(out)
+
+    async def api_it_activity_sign_out(request: Request):
+        """rc.47: an IT owner ends one sign-in of any IT account (a stolen laptop, a browser left open)."""
+        s = await need(request, roles=("owner",), csrf=True)
+        data = await read_json(request)
+        ref = text_field(data, "ref", 32)
+        mine = request.cookies.get(COOKIE)
+        if ref and mine and security.session_ref(security.token_hash(mine)) == ref.strip().lower():
+            raise ApiError(400, "This is the sign-in you are using now: use Sign out at the top instead.")
+        ended = await run_in_threadpool(security.end_session_by_ref, db, ref, None)
+        if not ended:
+            raise ApiError(404, "This sign-in has already ended.")
+        whose = "their own" if ended["user_id"] == s["id"] else f"{ended['name']}'s ({ended['username']})"
+        await run_in_threadpool(audit.record, db, "IT_SIGNOUT",
+                                f"{s['display_name']} signed out {whose} sign-in on {ended['browser']}"
+                                + (f" ({ended['address']})" if ended["address"] else ""),
+                                severity="warn" if ended["user_id"] != s["id"] else "info", actor=actor_of(s),
+                                details={"address": ended["address"], "browser": ended["browser"],
+                                         "account": ended["username"]})
+        return JSONResponse({"ok": True})
 
     async def api_it_activity_csv(request: Request):
         s = await need(request, roles=("owner",))
@@ -1052,6 +1131,24 @@ def create_app(cfg, db: Database | None = None, start_workers: bool = True) -> S
                 audit.record, db, "LOG_BROKEN", f"Activity log damaged: {result['problem']}", severity="alert",
                 actor=actor_of(s), details=result,
                 teams={"title": "Activity log damaged", "text": result["problem"], "org": cfg["org_name"]})
+        result["seal"] = await run_in_threadpool(audit.seal, db)
+        return JSONResponse(result)
+
+    async def api_events_check_seal(request: Request):
+        """rc.47: is a seal kept off the VM (the weekly email, the copy on SharePoint) still true for the log?"""
+        s = await need(request, roles=("owner", "approver"), csrf=True)
+        data = await read_json(request)
+        text = text_field(data, "seal", 200)
+        result = await run_in_threadpool(audit.check_seal, db, text)
+        if result["ok"] is False and result.get("seq") is not None:
+            await run_in_threadpool(
+                audit.record, db, "LOG_BROKEN", f"Activity log seal does not match: {result['problem']}", severity="alert",
+                actor=actor_of(s), details={**result, "seal": text[:100]},
+                teams={"title": "Activity log seal does not match", "text": result["problem"], "org": cfg["org_name"]})
+        elif result["ok"]:
+            await run_in_threadpool(audit.record, db, "LOG_CHECKED",
+                                    f"Activity log seal checked: row {result['seq']} matches, chain is whole",
+                                    actor=actor_of(s), details={"seal": text[:100]})
         return JSONResponse(result)
 
     # ---------------------------------------------------------------- API: settings
@@ -1066,6 +1163,7 @@ def create_app(cfg, db: Database | None = None, start_workers: bool = True) -> S
             "security": await run_in_threadpool(golive.rules, db),
             "known_accounts": {"names": await run_in_threadpool(knownaccts.names, db), "max": knownaccts.MAX_NAMES,
                                "standard": await run_in_threadpool(knownaccts.is_standard, db)},
+            "panel_networks": await run_in_threadpool(panelnet.view, db, client_address(request, cfg)),
             "offsite": await run_in_threadpool(offsite.view, db, cfg),
             "retention": {"months": await run_in_threadpool(retention.months, db), "min": retention.MIN_MONTHS,
                           "max": retention.MAX_MONTHS, "anchor": await run_in_threadpool(retention.anchor, db)},
@@ -1287,6 +1385,19 @@ def create_app(cfg, db: Database | None = None, start_workers: bool = True) -> S
             ", ".join(names) if names else "none") + (f" ({out['resolved']} open alert(s) about them resolved)"
                                                       if out["resolved"] else ""),
             actor=actor_of(s), details=out)
+        return JSONResponse({"ok": True, **out})
+
+    async def api_set_panel_networks(request: Request):
+        """rc.47: who can open the admin panel (networks). Refused when it would shut out the person saving it."""
+        s = await need(request, roles=("owner",), csrf=True)
+        data = await read_json(request)
+        raw = data.get("networks")
+        if not isinstance(raw, (str, list)):
+            raise ApiError(400, "networks must be a text or a list.")
+        try:
+            out = await run_in_threadpool(panelnet.save, db, raw, client_address(request, cfg), actor_of(s))
+        except panelnet.GateError as exc:
+            raise ApiError(400, str(exc))
         return JSONResponse({"ok": True, **out})
 
     async def api_set_offsite(request: Request):
@@ -1725,9 +1836,17 @@ def create_app(cfg, db: Database | None = None, start_workers: bool = True) -> S
         # jobs the agent took before it restarted (and is not doing now) fail at once, with the reason
         approvals.fail_interrupted(db, device["id"], data.get("uptime_seconds"), data.get("busy_job"),
                                    data.get("keep_jobs"))
+        try:
+            measure = appsizes.to_measure(db, device)       # rc.47: winget apps whose download size is wanted
+        except Exception:  # noqa: BLE001 - never a reason for a heartbeat to fail
+            log.exception("Download sizes to measure could not be chosen")
+            measure = []
+        if measure:
+            answer["measure"] = measure
         return answer
     api_agent_heartbeat = agent_handler(heartbeat_work)
     api_agent_inventory = agent_handler(lambda device, data, address: agentapi.inventory(db, device, data))
+    api_agent_sizes = agent_handler(lambda device, data, address: appsizes.save(db, device, data))
     api_agent_events = agent_handler(
         lambda device, data, address: agentapi.agent_events(db, device, data, cfg["org_name"]))
 
@@ -1897,6 +2016,7 @@ def create_app(cfg, db: Database | None = None, start_workers: bool = True) -> S
         Route("/api/admin/events.csv", api_events_csv, methods=["GET"]),
         Route("/api/admin/it-activity", api_it_activity, methods=["GET"]),
         Route("/api/admin/it-activity.csv", api_it_activity_csv, methods=["GET"]),
+        Route("/api/admin/it-activity/sign-out", api_it_activity_sign_out, methods=["POST"]),
         Route("/api/admin/overview", api_overview, methods=["GET"]),
         Route("/api/admin/devices", api_devices, methods=["GET"]),
         Route("/api/admin/devices/{did:int}", api_device, methods=["GET"]),
@@ -1911,6 +2031,7 @@ def create_app(cfg, db: Database | None = None, start_workers: bool = True) -> S
         Route("/api/auth/profile", api_profile, methods=["POST"]),
         Route("/api/auth/sessions", api_sessions, methods=["GET"]),
         Route("/api/auth/sessions/end-others", api_sessions_end_others, methods=["POST"]),
+        Route("/api/auth/sessions/end", api_sessions_end_one, methods=["POST"]),
         Route("/auth/microsoft/start", auth_ms_start, methods=["GET"]),
         Route("/auth/microsoft/callback", auth_ms_callback, methods=["GET"]),
         Route("/api/admin/settings/graph/test", api_graph_test, methods=["POST"]),
@@ -1927,6 +2048,8 @@ def create_app(cfg, db: Database | None = None, start_workers: bool = True) -> S
         Route("/api/admin/golive/{key}", api_golive_tick, methods=["POST"]),
         Route("/api/admin/settings/security", api_set_security, methods=["POST"]),
         Route("/api/admin/settings/known-accounts", api_set_known_accounts, methods=["POST"]),
+        Route("/api/admin/settings/panel-networks", api_set_panel_networks, methods=["POST"]),
+        Route("/api/admin/events/check-seal", api_events_check_seal, methods=["POST"]),
         Route("/api/admin/settings/offsite", api_set_offsite, methods=["POST"]),
         Route("/api/admin/settings/offsite/key", api_offsite_key, methods=["POST"]),
         Route("/api/admin/settings/offsite/copy", api_offsite_copy, methods=["POST"]),
@@ -1953,6 +2076,7 @@ def create_app(cfg, db: Database | None = None, start_workers: bool = True) -> S
         Route("/api/agent/join", api_agent_join, methods=["POST"]),
         Route("/api/agent/heartbeat", api_agent_heartbeat, methods=["POST"]),
         Route("/api/agent/inventory", api_agent_inventory, methods=["POST"]),
+        Route("/api/agent/sizes", api_agent_sizes, methods=["POST"]),
         Route("/api/agent/events", api_agent_events, methods=["POST"]),
         Route("/api/agent/store", api_agent_store, methods=["POST"]),
         Route("/api/agent/library", api_agent_library, methods=["POST"]),
@@ -2025,4 +2149,5 @@ def create_app(cfg, db: Database | None = None, start_workers: bool = True) -> S
     )
     app.state.db = db
     app.state.cfg = cfg
+    panelnet.GATE.attach(db)
     return SecurityMiddleware(app, cfg)

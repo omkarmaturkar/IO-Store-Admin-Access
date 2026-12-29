@@ -85,6 +85,19 @@ def tick(db: Database, key: str, done: bool, note: str, actor: str) -> dict:
     return items.get(key) or {}
 
 
+FIREWALL_FILE = "/etc/iostore/firewall.json"     # written by setup.sh --firewall / --firewall-ok (rc.47)
+
+
+def firewall_state(path: str = FIREWALL_FILE) -> dict:
+    try:
+        import json as _json
+        with open(path, encoding="utf-8") as f:
+            got = _json.load(f)
+        return got if isinstance(got, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
 def _hours_since(ts: str | None) -> float | None:
     when = parse_utc(ts) if ts else None
     if when is None:
@@ -167,6 +180,14 @@ def checks(db: Database, cfg, extra: dict | None = None) -> dict:
     else:
         state, text = "done", f"Last copy: {off.get('last_file', '')} ({int(hours)} h ago)."
     add("offsite", "Encrypted copy off the VM every night", state, text, "backups")
+    fw = extra.get("firewall") if "firewall" in extra else firewall_state()
+    if fw.get("state") == "confirmed":
+        state, text = "done", "Only " + ", ".join(fw.get("networks") or []) + " reach the VM; the server goes out only on HTTPS and mail."
+    elif fw.get("state") == "applied":
+        state, text = "check", "Set but not confirmed: run sudo bash setup.sh --firewall-ok from a new SSH window."
+    else:
+        state, text = "todo", "On the VM: sudo bash setup.sh --firewall (only the office and VPN networks get in)."
+    add("firewall", "The VM's firewall lets in only the office and VPN", state, text, "")
     keep = extra.get("log_keep_months")
     add("retention", "The activity log is kept for a set time", "done" if keep else "todo",
         f"Kept for {keep} months, then archived." if keep else "Set how long the activity log is kept.", "backups")

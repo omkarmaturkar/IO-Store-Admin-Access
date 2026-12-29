@@ -200,7 +200,8 @@ export function StorePage({ params }: { params: Record<string, string> }) {
                 <th scope="row"><div className="appcell"><AppIcon a={a} size={36} />
                   <span><b style={{ fontWeight: 500, display: "block" }}>{a.name}</b>
                     <span className="small">{[a.publisher, a.version, a.category].filter(Boolean).join(", ") || ""}</span></span></div></th>
-                <td>{a.source === "winget" ? <span>{"winget "}<span className="mono small">{a.winget_id}</span></span>
+                <td>{a.source === "winget" ? <span>{"winget "}<span className="mono small">{a.winget_id}</span>
+                  {a.file_size ? <span className="small" style={{ display: "block" }}>{"Download " + sizeText(a.file_size)}</span> : null}</span>
                   : <span>{a.file_name || "file"}<span className="small" style={{ display: "block" }}>{a.file_size ? sizeText(a.file_size) : ""}</span></span>}
                   <span style={{ display: "block", marginTop: "4px" }}>{a.needs_approval ? <span className="dot warn">IT approves each request</span>
                     : <span className="dot">Installs at once</span>}</span>

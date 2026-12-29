@@ -57,12 +57,13 @@ def signed_in_now(db: Database, idle_minutes: int) -> list[dict]:
     from .security import _browser
     with db.conn() as c:
         rows = c.execute(
-            "SELECT s.created_utc, s.last_seen_utc, s.ip, s.user_agent, s.method, u.username, u.display_name, u.role "
+            "SELECT s.token_hash, s.created_utc, s.last_seen_utc, s.ip, s.user_agent, s.method, u.username, "
+            "u.display_name, u.role "
             "FROM sessions s JOIN it_users u ON u.id = s.user_id WHERE s.last_seen_utc >= ? AND s.expires_utc > ? "
             "ORDER BY s.last_seen_utc DESC", (since, stamp)).fetchall()
     return [{"username": r["username"], "name": r["display_name"], "role": r["role"], "since_utc": r["created_utc"],
              "last_seen_utc": r["last_seen_utc"], "address": r["ip"], "browser": _browser(r["user_agent"] or ""),
-             "method": r["method"] or "password"} for r in rows]
+             "method": r["method"] or "password", "ref": str(r["token_hash"] or "")[:16]} for r in rows]
 
 
 def filters(db: Database, who: str = "", kind: str = "all", q: str = "", since: str = "", until: str = "") -> dict:
