@@ -22,7 +22,8 @@ interface IntuneState {
 }
 interface OverviewData {
   summary: Summary & { people: number; laptops: number };
-  device_counts: { all: number; online: number; offline: number; problems: number; admins: number; no_agent: number; noncompliant: number; removed: number };
+  device_counts: { all: number; online: number; offline: number; problems: number; admins: number; no_agent: number; noncompliant: number; removed: number;
+    not_reporting?: number; still_trying?: number };
   problem_devices: { id: number; name: string; person?: { name: string } | null; problems: string[] }[];
   intune: IntuneState;
   agent_versions: { version: string; count: number; older?: boolean }[];
@@ -326,7 +327,9 @@ export function OverviewPage() {
                 <CountRow label="Extra people in Administrators" n={c.admins} href="#/devices?filter=admins" bad />
                 <CountRow label="Agent not installed (known from Intune)" n={c.no_agent} href="#/devices?filter=no_agent" bad />
                 <CountRow label="Not compliant in Intune" n={c.noncompliant} href="#/devices?filter=noncompliant" bad />
+                <CountRow label="IO Store not reporting (Intune sees the laptop)" n={c.not_reporting || 0} href="#/devices?filter=not_reporting" bad />
                 <CountRow label="Removed" n={c.removed} href="#/devices?filter=removed" />
+                {c.still_trying ? <CountRow label="Removed, but IO Store still tries to report" n={c.still_trying} href="#/devices?filter=still_trying" bad /> : null}
               </div>
               <div className="ovsub"><h3 className="mini">Intune</h3><IntuneStatus i={data.intune} /></div>
               <div className="ovsub"><h3 className="mini">Agent versions</h3>

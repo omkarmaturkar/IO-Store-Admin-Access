@@ -47,6 +47,24 @@ def webhook_host(url: str) -> str:
     return (urlsplit(url).hostname or "") if url else ""
 
 
+# rc.51: the panel's own address (config base_url, set when the server starts), so a message's link to one page
+# ("#/approvals?r=12") becomes a whole link that opens that request, alert or laptop
+BASE_URL = ""
+
+
+def set_base_url(url: str) -> None:
+    global BASE_URL
+    BASE_URL = str(url or "").rstrip("/")
+
+
+def full_link(link: str | None) -> str | None:
+    """A whole https link: as given, or a page of the panel ("#/...") on the panel's address; None otherwise."""
+    link = str(link or "").strip()
+    if link.startswith("#/") and BASE_URL.startswith(("https://", "http://")):
+        return BASE_URL + "/" + link
+    return link if link.startswith(("https://", "http://")) else None
+
+
 def build_message(title: str, text: str = "", facts: list[tuple[str, str]] | None = None,
                   severity: str = "alert", link: str | None = None, org: str = "Info Origin") -> dict:
     """A Teams message with one Adaptive Card, in the shape Workflows expects."""
@@ -67,6 +85,7 @@ def build_message(title: str, text: str = "", facts: list[tuple[str, str]] | Non
         "version": "1.4",
         "body": body,
     }
+    link = full_link(link)
     if link:
         card["actions"] = [{"type": "Action.OpenUrl", "title": "Open in the admin panel", "url": link}]
     return {

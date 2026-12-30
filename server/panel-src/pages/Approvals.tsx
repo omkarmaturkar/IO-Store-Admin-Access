@@ -60,7 +60,7 @@ function Decide({ r, rules, reload }: { r: RequestRow; rules: Rules; reload: Rel
           <MinutesBox value={mins} onChange={setMins} max={rules.longest} suggestions={rules.choices} label="Minutes of admin time to give"
             title={"Type the minutes: what they asked for, or less, or more (up to " + minText(rules.longest) + ", Settings, Admin time)"} />
         </> : null}
-        <ActButton className="btn primary" label={r.kind === "admin_time" || r.kind === "app" ? "Approve" : r.kind === "uninstall" ? "Uninstall it" : "Mark as taken"}
+        <ActButton className="btn primary act-approve" label={r.kind === "admin_time" || r.kind === "app" ? "Approve" : r.kind === "uninstall" ? "Uninstall it" : "Mark as taken"}
           run={() => {
             const body: { minutes?: number } = {};
             if (r.kind === "admin_time") {
@@ -78,7 +78,7 @@ function Decide({ r, rules, reload }: { r: RequestRow; rules: Rules; reload: Rel
         {r.kind === "suggestion" && me.role === "owner" ? (
           <a className="btn" href={"#/store?suggest=" + encodeURIComponent(r.app_name || "") + "&request=" + r.id}>Add to the store</a>
         ) : null}
-        <button type="button" className="btn" onClick={() => setDenying(true)}>Say no</button>
+        <button type="button" className="btn act-deny" onClick={() => setDenying(true)}>Say no</button>
       </div>
       {denying ? (
         <div className="denyform">
@@ -189,6 +189,34 @@ function Pane({ r, rows, recent, rules, reload }: { r: RequestRow; rows: Request
   </>;
 }
 
+// rc.51: J / K the next or the previous request; A approve (asks first); N say no. Not while typing.
+function WaitKeys({ rows, shown, pick }: { rows: RequestRow[]; shown: number; pick(id: number, focus?: boolean): void }) {
+  const latest = useRef({ rows, shown, pick });
+  latest.current = { rows, shown, pick };
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      const t = e.target as HTMLElement | null;
+      if (e.ctrlKey || e.metaKey || e.altKey || document.querySelector("dialog[open], .drawerwrap")) return;
+      if (t && (t.isContentEditable || ["INPUT", "TEXTAREA", "SELECT"].indexOf(t.tagName) >= 0)) return;
+      const { rows: list, shown: id, pick: go } = latest.current;
+      const i = list.findIndex((x) => x.id === id);
+      const k = e.key.toLowerCase();
+      if (k === "j" && list[i + 1]) { e.preventDefault(); go(list[i + 1].id, true); }
+      else if (k === "k" && i > 0) { e.preventDefault(); go(list[i - 1].id, true); }
+      else if (k === "a") {
+        const b = document.querySelector(".waitpane .act-approve") as HTMLButtonElement | null;
+        if (b && !b.disabled) { e.preventDefault(); if (window.confirm((b.textContent || "Approve") + ": are you sure?")) b.click(); }
+      } else if (k === "n") {
+        const b = document.querySelector(".waitpane .act-deny") as HTMLButtonElement | null;
+        if (b) { e.preventDefault(); b.click(); }
+      }
+    };
+    document.addEventListener("keydown", onKey);
+    return () => document.removeEventListener("keydown", onKey);
+  }, []);
+  return null;
+}
+
 function Waiting({ rows, recent, rules, reload, first }: { rows: RequestRow[]; recent: RequestRow[]; rules: Rules; reload: Reload; first: number }) {
   const [selected, setSelected] = useState(first);
   const trs = useRef<Record<number, HTMLTableRowElement | null>>({});
@@ -201,6 +229,7 @@ function Waiting({ rows, recent, rules, reload, first }: { rows: RequestRow[]; r
   const r = rows.filter((x) => x.id === shown)[0];
   return (
     <div className="split">
+      <WaitKeys rows={rows} shown={shown} pick={pick} />
       <div className="tablebox waitlist">
         <table className="t picker" aria-label="Waiting requests: pick one to see it and decide">
           <thead><tr><th scope="col">Person and laptop</th><th scope="col">Asked for</th><th scope="col">Asked</th></tr></thead>

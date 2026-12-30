@@ -225,6 +225,58 @@ def server_addresses(server_url: str, given=None) -> list:
     return out[:4]
 
 
+# --------------------------------------------------------------------------- IO Store updates itself (rc.51)
+UPDATE_SIG_PREFIX = "IOSTORE-UPDATE-1"
+
+
+def update_key(path: Path) -> tuple[object, str, bool]:
+    """The build PC's update key (Ed25519, PEM): (private key, public key in base64, made now). Made the first time,
+    readable only by Administrators and SYSTEM. It never leaves this PC: laptops get only the public half
+    (package.json "update_key") and refuse any update not signed with it."""
+    import base64
+    from cryptography.hazmat.primitives import serialization
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+    made = False
+    if path.is_file():
+        key = serialization.load_pem_private_key(path.read_bytes(), password=None)
+        if not isinstance(key, Ed25519PrivateKey):
+            raise ValueError(f"{path} is not an Ed25519 key")
+    else:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        key = Ed25519PrivateKey.generate()
+        tmp = path.with_name(path.name + ".tmp")
+        tmp.write_bytes(key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8,
+                                          serialization.NoEncryption()))
+        os.replace(tmp, path)
+        made = True
+    if sys.platform == "win32":
+        subprocess.run(["icacls", str(path), "/inheritance:r", "/grant:r", "*S-1-5-32-544:F", "*S-1-5-18:F"],
+                       capture_output=True, text=True)
+    pub = key.public_key().public_bytes(serialization.Encoding.Raw, serialization.PublicFormat.Raw)
+    return key, base64.b64encode(pub).decode("ascii"), made
+
+
+def update_signed_text(version: str, sha: str, size: int) -> bytes:
+    return "\n".join([UPDATE_SIG_PREFIX, version, sha.lower(), str(int(size))]).encode("utf-8")
+
+
+def make_update(out: Path, ver: str, key) -> tuple[Path, Path]:
+    """IOStore-<ver>-update.zip (the package folder's files) and IOStore-<ver>-update.sig next to the folder (not in
+    it: Intune's file is made from the folder alone)."""
+    import base64
+    upd = out.parent / f"IOStore-{ver}-update.zip"
+    sig = out.parent / f"IOStore-{ver}-update.sig"
+    with zipfile.ZipFile(upd, "w", zipfile.ZIP_STORED) as z:          # the package zip is packed already
+        for f in sorted(out.iterdir()):
+            if f.is_file():
+                z.write(f, f.name)
+    digest, size = sha256(upd), upd.stat().st_size
+    signature = base64.b64encode(key.sign(update_signed_text(ver, digest, size))).decode("ascii")
+    sig.write_text(json.dumps({"version": ver, "sha256": digest, "size": size, "signature": signature}, indent=2)
+                   + "\n", encoding="ascii")
+    return upd, sig
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description="Build the IO Store laptop package")
     ap.add_argument("--out", required=True, help=r"output folder, for example C:\IOStore\build")
@@ -235,6 +287,8 @@ def main(argv=None) -> int:
     ap.add_argument("--server-address", action="append", default=[],
                     help="the server's IP address, for laptops whose DNS cannot find its name (rc.49; standard: the "
                          "address this PC finds for the server's name now)")
+    ap.add_argument("--update-key", default="", help="the build PC's update key (rc.51; made the first time): laptops "
+                    "take an IO Store update from the server only when it is signed with it")
     args = ap.parse_args(argv)
     if sys.platform != "win32":
         print("FAIL  The package is built on the Windows build PC.")
@@ -306,8 +360,19 @@ def main(argv=None) -> int:
     else:
         print("NOTE  The server's name could not be looked up on this PC: laptops whose DNS cannot find it will "
               "learn its address once they reached it")
+    ukey, upub = None, ""
+    if args.update_key:
+        try:
+            ukey, upub, made = update_key(Path(args.update_key))
+        except (OSError, ValueError) as exc:
+            print(f"FAIL  The update key {args.update_key} could not be read: {exc}")
+            return 1
+        print(("OK    Update key MADE: " if made else "OK    Update key: ") + args.update_key
+              + " (only Administrators can read it; laptops get its public half)")
+    else:
+        print("NOTE  No --update-key: these laptops will not take IO Store updates from the server (only from Intune).")
     info = {"product": "IO Store", "version": ver, "server_url": server, "root_ca": root_ca,
-            "server_addresses": addresses,
+            "server_addresses": addresses, "update_key": upub,
             "signed_by": args.sign.upper() if args.sign else "",
             "python": platform.python_version(),
             "built_utc": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")}
@@ -374,6 +439,10 @@ def main(argv=None) -> int:
             return 1
         print(f"OK    PowerShell scripts signed with the code-signing certificate {args.sign.upper()}")
     shutil.rmtree(stage, ignore_errors=True)
+    if ukey is not None:
+        upd, sig = make_update(out, ver, ukey)
+        print(f"OK    Update for the server: {upd} and {sig.name} (signed with the update key; upload both in the "
+              "panel, Settings, IO Store updates)")
     size_mb = zip_path.stat().st_size / 1024 ** 2
     print(f"OK    Package {zip_path} ({size_mb:.0f} MB, {n_files} files), SHA-256 {digest}")
     print(f"OK    For server {server}" + (" with the pinned root certificate" if root_ca else ""))

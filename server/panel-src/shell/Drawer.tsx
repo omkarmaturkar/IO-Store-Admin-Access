@@ -3,12 +3,14 @@
 // summary on the right; "Open the full page" goes on. Ctrl-click or a middle click still opens the full page.
 import { useEffect, useRef, useState } from "react";
 import type { ReactNode } from "react";
-import { api } from "../lib/api";
+import { api, toast } from "../lib/api";
+import { useGiveAdminTime } from "../lib/admintime";
+import { usePanel } from "../lib/panel";
 import { initialsOf, minutesAgo, secText, when } from "../lib/format";
 import { Icon } from "../lib/icons";
 import type { DrawerKind } from "../lib/panel";
 import type { Health, IntuneInfo } from "../lib/types";
-import { Fact, HealthFacts, IntuneFacts, LaptopTag, StatusDot } from "../lib/ui";
+import { ActButton, Fact, HealthFacts, IntuneFacts, LaptopTag, StatusDot } from "../lib/ui";
 
 interface Who { display_name?: string; name?: string; account?: string; upn?: string }
 interface DeviceDrawerData {
@@ -17,6 +19,10 @@ interface DeviceDrawerData {
   admin_session?: { ends_utc: string } | null; problems?: string[];
   health?: Health | null; intune?: IntuneInfo | null;
   os_version?: string | null; agent_version?: string | null; serial?: string | null;
+  status?: string; removed_text?: string | null; removed_utc?: string | null; can_bring_back?: boolean;
+  still_trying_utc?: string | null; old_problems?: string[]; fresh?: boolean; last_seen_utc?: string | null;
+  not_reporting?: { since_utc: string; intune_utc: string } | null;
+  other_updates?: { rows?: { busy?: string | null; held?: boolean }[] };
 }
 interface PersonDrawerData {
   id: number; name: string; upn?: string; job_title?: string | null; department?: string | null;
@@ -49,17 +55,54 @@ function DrawerHead({ title, sub, href, linkText, onClose }: {
   );
 }
 
-function DeviceDrawer({ d, onClose }: { d: DeviceDrawerData; onClose(): void }) {
+/** rc.51: the main actions of the laptop page, without leaving the list */
+function DeviceActions({ d, reload }: { d: DeviceDrawerData; reload(): void }) {
+  const { me } = usePanel();
+  const give = useGiveAdminTime();
+  const live = d.status === "active";
+  const mayAct = live && (me.role === "owner" || me.role === "approver");
+  const owner = me.role === "owner";
+  const si = d.signed_in;
+  const free = ((d.other_updates || {}).rows || []).filter((r) => !r.busy && !r.held).length;
+  return (
+    <div className="dacts" role="group" aria-label="Actions">
+      {mayAct ? <ActButton className="btn small" label="Check the agent" title="The agent answers with its version, account and winget"
+        run={() => api("POST", "/api/admin/devices/" + d.id + "/check", {}).then(() =>
+          toast("Asked. The answer appears in this laptop's activity within a minute when it is online."))} /> : null}
+      {mayAct && free ? <ActButton className="btn small" label={"Update apps (" + free + ")"}
+        title="Updates every app (not from the IO Store) with a newer version on this laptop, as SYSTEM"
+        run={() => api<{ jobs: number }>("POST", "/api/admin/devices/" + d.id + "/other-updates", { all: true })
+          .then(() => { toast("Updates started on " + d.name); reload(); })} /> : null}
+      {live && owner && !d.admin_session && si && si.upn ? <button type="button" className="btn small"
+        onClick={() => give({ deviceId: d.id, onDone: reload })}>Give admin time</button> : null}
+      <a className="btn small" href={"/api/admin/events.csv?device=" + d.id} download="">Download log</a>
+      {live && owner ? <ActButton className="btn small danger" label="Remove this laptop"
+        confirm={"Remove " + d.name + "? Its agent stops reporting (Bring back undoes it). History is kept."}
+        run={() => api("POST", "/api/admin/devices/" + d.id + "/remove").then(() => { toast(d.name + " removed"); reload(); })} /> : null}
+      {owner && d.can_bring_back ? <ActButton className="btn small primary" label="Bring back"
+        run={() => api("POST", "/api/admin/devices/" + d.id + "/bring-back").then(() => { toast(d.name + " brought back"); reload(); })} /> : null}
+    </div>
+  );
+}
+
+function DeviceDrawer({ d, onClose, reload }: { d: DeviceDrawerData; onClose(): void; reload(): void }) {
   const who = d.signed_in || d.person;
   const pid = (d.person && d.person.id) || null;
+  const live = d.status === undefined || d.status === "active";
   return (
     <>
-      <DrawerHead title={d.name} sub={[d.model, d.online ? "Online" : d.offline_text].filter(Boolean).join(", ")}
+      <DrawerHead title={d.name} sub={[d.model, !live ? d.removed_text || "Removed" : d.online ? "Online" : d.offline_text].filter(Boolean).join(", ")}
         href={"#/device/" + d.id} linkText="Open the laptop page" onClose={onClose} />
+      <DeviceActions d={d} reload={reload} />
       <div className="dstate">
-        <StatusDot online={d.online} offlineText={d.offline_text || "Offline"} />
+        {!live ? <span className="dot off">{(d.removed_text || "Removed") + (d.removed_utc ? " " + when(d.removed_utc) : "")}</span>
+          : d.not_reporting ? <span className="dot warn">{"IO Store not reporting (Intune saw it " + when(d.not_reporting.intune_utc) + ")"}</span>
+          : <StatusDot online={d.online} offlineText={d.offline_text || "Offline"} />}
+        {!live && d.still_trying_utc ? <span className="dot warn">{"Still tries to report (" + when(d.still_trying_utc) + ")"}</span> : null}
         {d.admin_session ? <span className="dot warn">{"Admin time on, until " + when(d.admin_session.ends_utc)}</span> : null}
         {(d.problems || []).map((pr, i) => <span key={i} className="dot bad">{pr}</span>)}
+        {(d.old_problems || []).length ? <span className="dot off" title="From the last report: it may be fixed since">
+          {(d.old_problems || []).join(", ") + " (at the last report)"}</span> : null}
       </div>
       {who ? (
         <div className="dsec"><h3>{d.signed_in ? "Signed in now" : "Usually used by"}</h3>
@@ -175,22 +218,27 @@ function PersonDrawer({ p, onClose }: { p: PersonDrawerData; onClose(): void }) 
 export function Drawer({ kind, id, onClose }: { kind: DrawerKind; id: number; onClose(): void }) {
   const [data, setData] = useState<unknown>(null);
   const [error, setError] = useState("");
+  const [stamp, setStamp] = useState(0);
   const box = useRef<HTMLElement>(null);
+  const shown = useRef("");
   useEffect(() => {
     let alive = true;
-    setData(null);
+    const fresh = shown.current !== kind + ":" + id;     // another laptop or person: not the one being reloaded
+    shown.current = kind + ":" + id;
+    if (fresh) setData(null);
     setError("");
     const url = kind === "device" ? "/api/admin/devices/" + id : kind === "apphistory" ? "/api/admin/store/apps/" + id + "/history"
       : "/api/admin/people/" + id;
     api<unknown>("GET", url).then((d) => { if (alive) setData(d); })
       .catch((e: unknown) => { if (alive) setError(e instanceof Error ? e.message : String(e)); });
-    if (box.current) box.current.focus();
+    if (box.current && fresh) box.current.focus();
     return () => { alive = false; };
-  }, [kind, id]);
+  }, [kind, id, stamp]);
+  const reload = () => setStamp((n) => n + 1);
   let body: ReactNode = <div className="empty">Loading...</div>;
   if (error) body = <div className="empty">{error}</div>;
   else if (data) {
-    if (kind === "device") body = <DeviceDrawer d={data as DeviceDrawerData} onClose={onClose} />;
+    if (kind === "device") body = <DeviceDrawer d={data as DeviceDrawerData} onClose={onClose} reload={reload} />;
     else if (kind === "apphistory") body = <AppHistory d={data as HistoryData} onClose={onClose} />;
     else body = <PersonDrawer p={data as PersonDrawerData} onClose={onClose} />;
   }

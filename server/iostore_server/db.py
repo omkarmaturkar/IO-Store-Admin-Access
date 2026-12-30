@@ -719,6 +719,14 @@ MIGRATIONS: dict[int, list[str]] = {
         "ALTER TABLE devices ADD COLUMN removed_utc TEXT",
         "ALTER TABLE devices ADD COLUMN removed_how TEXT",
     ],
+    23: [
+        # rc.51: a laptop removed in the panel whose IO Store still tries to report (signed with its own key): the
+        # last time it tried (the panel offers Bring back)
+        "ALTER TABLE devices ADD COLUMN knock_utc TEXT",
+        # rc.51: IO Store updates itself from the server (selfupdate.py): which version each laptop was offered and
+        # what its last try said
+        "ALTER TABLE devices ADD COLUMN update_json TEXT",
+    ],
 }
 
 # migrations that make a table again that other tables refer to: run with foreign key checks off (SQLite's own

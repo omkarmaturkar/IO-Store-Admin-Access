@@ -11,8 +11,16 @@ import json
 import re
 from collections import Counter
 
+from datetime import timedelta
+
 from . import agentapi, audit, knownaccts, people
-from .db import Database, now_utc
+from .db import ISO, Database, now_utc, parse_utc
+
+# rc.51: health older than this is shown as "at last report" (grey), not as a problem now
+FRESH_MINUTES = 60
+# rc.51: IO Store silent this long while Intune saw the laptop in the last day: "IO Store not reporting"
+NOT_REPORTING_HOURS = 48
+INTUNE_SEEN_HOURS = 24
 
 
 def _flags(h: dict) -> dict:
@@ -75,10 +83,18 @@ def _intune_row(i: dict, person: dict | None) -> dict:
     }
 
 
+def _age_minutes(utc: str | None) -> float | None:
+    when = parse_utc(utc)
+    return None if not when else (people._utc_now() - when).total_seconds() / 60
+
+
 def _device_row(d: dict, person: dict | None) -> dict:
     h = people._health(d.get("health_json"))
     online = people._online(d.get("last_seen_utc"))
     signed = h.get("signed_in") if isinstance(h.get("signed_in"), dict) else None
+    age = _age_minutes(d.get("last_seen_utc"))
+    fresh = age is not None and age <= FRESH_MINUTES      # rc.51: what it said is still likely true
+    found = _problems(h)
     return {
         "id": d["id"], "kind": "agent", "name": d["name"], "model": d.get("model") or h.get("model") or "",
         "serial": d.get("serial") or "", "windows": h.get("windows") or d.get("os_version") or "",
@@ -87,7 +103,9 @@ def _device_row(d: dict, person: dict | None) -> dict:
         "offline_text": None if online else ("Offline " + people._ago_text(d.get("last_seen_utc"))
                                              if d.get("last_seen_utc") else "Never reported"),
         "last_seen_utc": d.get("last_seen_utc"), "registered_utc": d.get("registered_utc"),
-        "flags": _flags(h), "problems": _problems(h),
+        "flags": _flags(h), "problems": found if fresh else [],
+        # rc.51: what the laptop said at its last report, more than an hour ago (it may be fixed since): grey
+        "old_problems": [] if fresh else found, "fresh": fresh,
         "extra_admins": h.get("extra_admins") or [], "signed_in": signed,
         "disk_free_gb": h.get("disk_free_gb"), "disk_total_gb": h.get("disk_total_gb"),
         # rc.50: how and when a laptop left the list (Devices page, Removed; the laptop's page)
@@ -95,11 +113,30 @@ def _device_row(d: dict, person: dict | None) -> dict:
         "removed_how": d.get("removed_how") if d["status"] != "active" else None,
         "removed_text": (agentapi.REMOVED_TEXT.get(d.get("removed_how") or "", "Removed")
                          if d["status"] != "active" else None),
+        # rc.51: a removed laptop whose IO Store still tries to report (signed with its key): Bring back
+        "still_trying_utc": d.get("knock_utc") if d["status"] != "active" and d.get("removed_how") == "it" else None,
+        "can_bring_back": d["status"] != "active" and d.get("removed_how") == "it",
+        "not_reporting": None,
     }
 
 
+def _not_reporting(row: dict, intune: dict | None) -> dict | None:
+    """rc.51: IO Store has not reported for 2 days although Intune saw the laptop in the last day (the laptop is
+    on: IO Store is stopped, removed or broken, or the laptop is away from the office network and the VPN)."""
+    if row.get("status") != "active" or not intune:
+        return None
+    seen, synced = row.get("last_seen_utc"), intune.get("last_sync_utc")
+    silent, intune_age = _age_minutes(seen), _age_minutes(synced)
+    if silent is None or intune_age is None:
+        return None
+    if silent >= NOT_REPORTING_HOURS * 60 and intune_age <= INTUNE_SEEN_HOURS * 60 and (synced or "") > (seen or ""):
+        return {"since_utc": seen, "intune_utc": synced, "days": int(silent // 1440)}
+    return None
+
+
 # --------------------------------------------------------------------------- Devices page
-DEVICE_FILTERS = ("all", "online", "offline", "problems", "admins", "older", "no_agent", "noncompliant", "removed")
+DEVICE_FILTERS = ("all", "online", "offline", "problems", "admins", "older", "no_agent", "noncompliant", "removed",
+                  "not_reporting", "still_trying")
 _VERSION_RE = re.compile(r"^(\d+)\.(\d+)\.(\d+)(?:-rc\.(\d+))?$")
 
 
@@ -133,6 +170,7 @@ def _all_devices(c) -> list[dict]:
         d = dict(d)
         row = _device_row(d, persons.get(d["person_id"]))
         row["intune"] = _intune_info(by_device.get(d["id"])) if d["status"] == "active" else None
+        row["not_reporting"] = _not_reporting(row, row["intune"])
         rows.append(row)
     for i in intune:
         if not i["device_id"]:
@@ -155,7 +193,11 @@ def _is(row: dict, f: str) -> bool:
     if f == "problems":
         return live and bool(row["problems"])
     if f == "admins":
-        return live and bool(row["extra_admins"])
+        return live and bool(row["extra_admins"]) and bool(row.get("fresh"))
+    if f == "not_reporting":
+        return live and bool(row.get("not_reporting"))
+    if f == "still_trying":
+        return row["kind"] == "agent" and not live and bool(row.get("still_trying_utc"))
     if f == "older":
         return live and bool(row.get("older"))
     if f == "no_agent":
@@ -167,7 +209,31 @@ def _is(row: dict, f: str) -> bool:
     return False
 
 
-def devices_list(db: Database, filter_: str = "all", q: str = "", limit: int = 100, offset: int = 0) -> dict:
+# rc.51: a click on a column title sorts the list by it (again: the other way)
+DEVICE_SORTS = ("name", "person", "status", "health", "intune", "windows", "version", "last")
+
+
+def _device_sort_key(sort: str):
+    if sort == "name":
+        return lambda r: r["name"].lower()
+    if sort == "person":
+        return lambda r: ((r.get("person") or {}).get("name") or "\uffff").lower()
+    if sort in ("status", "last"):
+        return lambda r: (r.get("last_seen_utc") or "")
+    if sort == "health":
+        return lambda r: (len(r.get("problems") or []), len(r.get("old_problems") or []))
+    if sort == "intune":
+        return lambda r: ((r.get("intune") or {}).get("compliance") or "")
+    if sort == "windows":
+        return lambda r: (r.get("windows") or "")
+    if sort == "version":
+        return lambda r: version_key(r.get("agent_version") or "") or (-1,)
+    return None
+
+
+def device_rows(db: Database, filter_: str = "all", q: str = "", sort: str = "", desc: bool = False) -> tuple:
+    """Every row of the Devices list for this filter, search and sort (also its download), the counts and the
+    newest version."""
     filter_ = filter_ if filter_ in DEVICE_FILTERS else "all"
     q = (q or "").strip().lower()[:100]
     with db.conn() as c:
@@ -180,11 +246,54 @@ def devices_list(db: Database, filter_: str = "all", q: str = "", limit: int = 1
                 or q in (r.get("agent_version") or "").lower()
                 or (r["person"] and (q in r["person"]["name"].lower() or q in r["person"]["upn"].lower()))]
     rows.sort(key=lambda r: (not r["problems"], not r["online"], r["kind"] != "agent", r["name"]))
+    key = _device_sort_key(sort) if sort in DEVICE_SORTS else None
+    if key:
+        rows.sort(key=key, reverse=desc)
+    return rows, counts, newest
+
+
+def devices_list(db: Database, filter_: str = "all", q: str = "", limit: int = 100, offset: int = 0,
+                 sort: str = "", desc: bool = False) -> dict:
+    rows, counts, newest = device_rows(db, filter_, q, sort, desc)
     total = len(rows)
     limit = max(1, min(int(limit), 500))
     offset = max(0, int(offset))
     return {"total": total, "offset": offset, "limit": limit, "counts": counts, "newest_version": newest,
             "rows": rows[offset:offset + limit]}
+
+
+def _health_text(r: dict) -> tuple[str, str]:
+    now = ", ".join(r.get("problems") or [])
+    old = ", ".join(r.get("old_problems") or [])
+    return now, old
+
+
+def devices_csv(db: Database, filter_: str = "all", q: str = "", sort: str = "", desc: bool = False) -> str:
+    """rc.51: the Devices list as a CSV file (the filter, search and sort in use; every row, not one page)."""
+    import csv
+    import io
+    rows, _, newest = device_rows(db, filter_, q, sort, desc)
+    out = io.StringIO()
+    w = csv.writer(out)
+    w.writerow(["Laptop", "Model", "Serial number", "User", "User email", "Status", "Last report (UTC)",
+                "Health now", "Health at the last report", "Intune", "Windows", "IO Store version", "Older version",
+                "IO Store not reporting since (UTC)", "Removed", "Removed (UTC)"])
+    for r in rows:
+        now, old = _health_text(r)
+        if r["kind"] == "intune":
+            status = "Agent not installed"
+        elif r["status"] != "active":
+            status = r.get("removed_text") or "Removed"
+        else:
+            status = "Online" if r["online"] else (r.get("offline_text") or "Offline")
+        person = r.get("person") or {}
+        w.writerow([people._csv_cell(x) for x in (
+            r["name"], r.get("model"), r.get("serial"), person.get("name"), person.get("upn"), status,
+            r.get("last_seen_utc"), now, old, (r.get("intune") or {}).get("compliance_text"), r.get("windows"),
+            r.get("agent_version"), "yes" if r.get("older") else "", (r.get("not_reporting") or {}).get("since_utc"),
+            r.get("removed_text") if r["status"] != "active" and r["kind"] == "agent" else "",
+            r.get("removed_utc"))])
+    return out.getvalue()
 
 
 def intune_device_detail(db: Database, intune_row_id: int) -> dict | None:
@@ -258,7 +367,31 @@ def device_detail(db: Database, device_id: int) -> dict | None:
                           if session else None),
         "store_tester": bool(d.get("store_tester")),
     })
+    row["not_reporting"] = _not_reporting(row, row["intune"])
     return row
+
+
+def check_not_reporting(db: Database) -> int:
+    """rc.51 (every 10 minutes): one alert per silence for a laptop whose IO Store stopped reporting while Intune still
+    sees it. It closes by itself when the laptop reports again (LAPTOP_ONLINE). Returns how many alerts were made."""
+    with db.conn() as c:
+        rows = [r for r in _all_devices(c) if r.get("kind") == "agent" and r.get("not_reporting")]
+        done = {(r["device_id"]) for r in c.execute(
+            "SELECT a.device_id, a.first_utc, d.last_seen_utc FROM alerts a JOIN devices d ON d.id=a.device_id "
+            "WHERE a.akey='agent:silent' AND a.first_utc >= COALESCE(d.last_seen_utc, '')")}
+    made = 0
+    for r in rows:
+        if r["id"] in done:
+            continue                                   # already told for this silence (open or resolved by IT)
+        nr = r["not_reporting"]
+        audit.record(db, "LAPTOP_NOT_REPORTING",
+                     f"IO Store on {r['name']} has not reported for {nr['days']} days, but Intune saw the laptop in the "
+                     "last day: IO Store may be stopped, removed or broken, or the laptop is away from the office "
+                     "network and the VPN", severity="alert", actor="system", device_id=r["id"],
+                     person_id=(r.get("person") or {}).get("id"),
+                     details={"since_utc": nr["since_utc"], "intune_utc": nr["intune_utc"]})
+        made += 1
+    return made
 
 
 def device_apps(db: Database, device_id: int, q: str = "", limit: int = 1000) -> dict:

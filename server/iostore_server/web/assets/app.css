@@ -633,3 +633,31 @@ pre.code.out{display:block;margin:6px 0 0;padding:10px 12px;border-radius:8px;ba
 tr.subrow>td{padding-top:0}
 .t.sublist{margin:2px 0 10px;font-size:13px}
 .t.sublist th,.t.sublist td{padding:6px 10px}
+/* rc.51: sortable columns, ticked laptops, quick-view actions, older health, the safety banner, shortcuts, phones */
+.sortbtn{all:unset;cursor:pointer;display:inline-flex;align-items:center;gap:4px;font:inherit;color:inherit;white-space:nowrap}
+.sortbtn:hover{color:var(--ink)}
+.sortbtn:focus-visible{outline:2px solid var(--acc);outline-offset:2px;border-radius:4px}
+.sortmark{font-size:9px;min-width:9px;color:var(--acc)}
+.t tbody tr.picked th,.t tbody tr.picked td{background:var(--accs)}
+.bulkbar{position:sticky;bottom:12px;z-index:5;display:flex;flex-wrap:wrap;align-items:center;gap:10px;padding:12px 16px;border-radius:16px}
+.dacts{display:flex;flex-wrap:wrap;gap:8px}
+.oldhealth .dot.off{color:var(--ink2)}
+.banner.safety{background:var(--warns)}
+.banner.safety a{font-weight:500}
+.keyhelp .keys th{width:42%;white-space:nowrap}
+.kbd{display:inline-block;font:600 12px/1 var(--sans);color:var(--ink2);padding:5px 8px;border-radius:8px;box-shadow:inset 0 0 0 1px var(--line2)}
+.menubtn{display:none}
+@media (max-width:820px){
+.menubtn{display:inline-flex;align-items:center;gap:6px;margin:0 0 6px auto}
+.sidein{display:flex;flex-wrap:wrap;align-items:center;gap:8px}
+.sidein .brand{order:-1;flex:1 1 auto}
+.nav,.foot{display:none;flex:1 1 100%}
+.nav.open,.foot.open{display:block}
+.topbar{flex-wrap:wrap;gap:10px}
+.topbar .gsearch{flex:1 1 100%}
+.head{flex-wrap:wrap}
+.headright{width:100%}
+.headright .search{flex:1 1 220px}
+.waitpane .btnrow .btn,.waitpane .btnrow button{min-height:44px}
+.dacts .btn{min-height:40px}
+}

@@ -138,7 +138,12 @@ def summary(db: Database) -> dict:
 FILTERS = ("all", "admin_now", "waiting", "alerts", "offline", "no_agent")
 
 
-def people_list(db: Database, filter_: str = "all", q: str = "", limit: int = 50, offset: int = 0) -> dict:
+# rc.51: a click on a column title sorts the Users list by it (again: the other way)
+PEOPLE_SORTS = ("name", "department", "laptop", "status", "admin", "last")
+
+
+def people_list(db: Database, filter_: str = "all", q: str = "", limit: int = 50, offset: int = 0,
+                sort: str = "", desc: bool = False, everyone: bool = False) -> dict:
     filter_ = filter_ if filter_ in FILTERS else "all"
     q = (q or "").strip().lower()[:100]
     midnight = local_midnight_utc()
@@ -221,9 +226,17 @@ def people_list(db: Database, filter_: str = "all", q: str = "", limit: int = 50
     ordered = []
     for key in sorted(groups):
         ordered.extend(sorted(groups[key], key=lambda r: r["sort"], reverse=True))
+    keys = {"name": lambda r: r["name"].lower(), "department": lambda r: (r.get("department") or "\uffff").lower(),
+            "laptop": lambda r: (r["devices"][0]["name"].lower() if r["devices"] else "\uffff"),
+            "status": lambda r: (r.get("last_seen_utc") or ""), "admin": lambda r: r["admin"]["state"] or "",
+            "last": lambda r: r["sort"]}
+    if sort in keys:
+        ordered.sort(key=keys[sort], reverse=desc)
     total = len(ordered)
     limit = max(1, min(int(limit), 200))
     offset = max(0, int(offset))
+    if everyone:                                   # the download: every row
+        limit, offset = max(1, total), 0
     page = ordered[offset:offset + limit]
     for r in page:
         r.pop("sort", None)
@@ -309,6 +322,23 @@ def set_admin_limit(db: Database, person_id: int, per_day: int | None, actor: st
                  actor=actor, person_id=person_id,
                  details={"admin_requests_per_day": per_day, "was": row["admin_requests_per_day"]})
     return True
+
+
+def people_csv(db: Database, filter_: str = "all", q: str = "", sort: str = "", desc: bool = False) -> str:
+    """rc.51: the Users list as a CSV file (the filter, search and sort in use; every row)."""
+    rows = people_list(db, filter_, q, sort=sort, desc=desc, everyone=True)["rows"]
+    out = io.StringIO()
+    w = csv.writer(out)
+    w.writerow(["User", "Email", "Department", "Job title", "Laptops", "Status", "Last report (UTC)", "Admin time",
+                "Last thing that happened", "When (UTC)", "Open alert"])
+    for r in rows:
+        last = r.get("last") or {}
+        w.writerow([_csv_cell(x) for x in (
+            r["name"], r["upn"], r.get("department"), r.get("job_title"), ", ".join(d["name"] for d in r["devices"]),
+            "Online" if r["online"] else r.get("offline_text"), r.get("last_seen_utc"),
+            (r.get("admin") or {}).get("text") or (r.get("admin") or {}).get("state"), last.get("summary"),
+            last.get("ts_utc"), "yes" if r.get("alert") else "")])
+    return out.getvalue()
 
 
 def _csv_cell(value) -> str:

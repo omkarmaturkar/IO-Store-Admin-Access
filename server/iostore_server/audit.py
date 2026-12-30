@@ -90,6 +90,14 @@ TYPE_TEXT = {
     "LAPTOP_AGENT_REMOVED": "IO Store removed from a laptop",
     "LAPTOP_AGENT_BACK": "IO Store installed again on a laptop",
     "LAPTOP_REMOVED_IN_ADMIN_TIME": "IO Store removed during admin time",
+    "LAPTOP_BROUGHT_BACK": "Laptop brought back",
+    "IT_SELF_UPDATE_RELEASED": "IO Store update released",
+    "IT_SELF_UPDATE_RING": "IO Store update given to more laptops",
+    "IT_SELF_UPDATE_RETRY": "IO Store update tried again",
+    "SELF_UPDATE_STARTED": "IO Store updates itself",
+    "SELF_UPDATE_FAILED": "IO Store update failed",
+    "SELF_UPDATE_DONE": "IO Store updated itself",
+    "LAPTOP_NOT_REPORTING": "IO Store not reporting",
     "LAPTOP_REFUSED": "Laptop report refused",
     "AGENT_STARTED": "Agent started",
     "AGENT_PROBLEM": "Agent problem",
@@ -200,6 +208,17 @@ def compute_hash(prev_hash: str, seq: int, ts: str, type_: str, severity: str, a
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()
 
 
+def page_for(type_: str, severity: str, device_id, details: dict, kind: str) -> str | None:
+    """rc.51: the panel page a Teams message or an email opens: the request itself, the laptop's alerts, the laptop."""
+    d = details if isinstance(details, dict) else {}
+    if kind == "request":
+        rid = d.get("request_id")
+        return f"#/approvals?r={int(rid)}" if isinstance(rid, int) else "#/approvals"
+    if device_id:
+        return f"#/alerts?device={int(device_id)}" if severity == "alert" else f"#/device/{int(device_id)}"
+    return None
+
+
 def record(db: Database, type_: str, summary: str, *, severity: str = "info", actor: str = "system",
            device_id: int | None = None, person_id: int | None = None, details: dict | None = None,
            teams: dict | None = None, ts: str | None = None) -> int:
@@ -234,6 +253,8 @@ def record(db: Database, type_: str, summary: str, *, severity: str = "info", ac
         alertq.on_event(c, seq, ts, type_, severity, summary, device_id, person_id, details)   # the alert queue
         to_teams = to_mail = False
         if teams:
+            teams = dict(teams)
+            teams.setdefault("link", page_for(type_, severity, device_id, details, teams.get("kind") or "alert"))
             title = teams.get("title") or summary
             if teams.get("to_teams", True):
                 payload = alerts.build_message(

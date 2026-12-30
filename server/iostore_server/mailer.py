@@ -224,7 +224,9 @@ def build(kind: str, title: str, text: str = "", facts=None, severity: str = "al
 
 
 def _link(m: dict, base_url: str) -> str:
-    link = m.get("link") or (base_url.rstrip("/") + "/" + KIND_PAGE.get(m.get("kind") or "", "#/overview"))
+    link = m.get("link") or KIND_PAGE.get(m.get("kind") or "", "#/overview")
+    if link.startswith("#/"):                  # rc.51: one page of the panel (the request, the alert, the laptop)
+        link = base_url.rstrip("/") + "/" + link
     return link if re.match(r"^https?://", link) else base_url.rstrip("/") + "/"
 
 

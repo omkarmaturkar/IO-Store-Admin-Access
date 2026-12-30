@@ -105,6 +105,21 @@ def _hours_since(ts: str | None) -> float | None:
     return (parse_utc(now_utc()) - when).total_seconds() / 3600
 
 
+URGENT_KEYS = ("ms_signin", "passwords", "offsite", "backup")
+
+
+def urgent(db: Database, cfg, offsite_view: dict) -> list[dict]:
+    """rc.51: the go-live checks that keep the panel and the data safe and are not done yet (shown to IT owners on
+    every page until they are): Microsoft sign-in with MFA, passwords for one emergency account, the copy off the
+    VM, the nightly backup. Light enough for the page's background check (no laptop list)."""
+    try:
+        items = checks(db, cfg, {"offsite": offsite_view})["items"]
+    except Exception:  # noqa: BLE001 - never a reason for the page to fail
+        return []
+    return [{"key": i["key"], "title": i["title"], "text": i["text"]} for i in items
+            if i["key"] in URGENT_KEYS and i["state"] == "todo" and not i.get("manual")]
+
+
 def checks(db: Database, cfg, extra: dict | None = None) -> dict:
     """Every check: {"key", "title", "state": done|todo|check, "text", "where", "manual", "by", "utc", "note"}.
 

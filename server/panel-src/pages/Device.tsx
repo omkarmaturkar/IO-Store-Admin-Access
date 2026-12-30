@@ -26,6 +26,8 @@ interface OtherRow {
 interface DeviceData {
   id: number; name: string; status: string; model?: string | null; online?: boolean; offline_text?: string | null;
   removed_utc?: string | null; removed_text?: string | null;
+  old_problems?: string[]; fresh?: boolean; still_trying_utc?: string | null; can_bring_back?: boolean;
+  not_reporting?: { since_utc: string; intune_utc: string; days: number } | null;
   last_seen_utc?: string | null; registered_utc?: string | null; last_ip?: string | null; apps_count: number;
   person?: { id: number; name: string } | null;
   signed_in?: { account?: string; upn?: string } | null;
@@ -184,10 +186,23 @@ export function DevicePage({ did, tab: askedTab }: { did: number; tab?: string }
                 toast("Asked. The answer appears in this laptop's activity within a minute when it is online."))} /> : null}
             <a className="btn" href={"/api/admin/events.csv?device=" + d.id} download=""><Icon name="download" />Download log (CSV)</a>
             {me.role === "owner" && d.status === "active" ? <ActButton className="btn danger" label="Remove this laptop"
-              confirm={"Remove " + d.name + "? Its agent stops reporting. Use this when a laptop is replaced or the agent must register again. History is kept."}
+              confirm={"Remove " + d.name + "? Its agent stops reporting (Bring back undoes it). Use this when a laptop is replaced or the agent must register again. History is kept."}
               run={() => api("POST", "/api/admin/devices/" + d.id + "/remove").then(() => { toast(d.name + " removed"); rerender(); })} /> : null}
+            {me.role === "owner" && d.can_bring_back ? <ActButton className="btn primary" label="Bring back"
+              title="Undo Remove this laptop: its agent reports again at its next try (within 10 minutes)"
+              confirm={"Bring " + d.name + " back? Its agent reports again within 10 minutes."}
+              run={() => api("POST", "/api/admin/devices/" + d.id + "/bring-back").then(() => { toast(d.name + " brought back"); rerender(); })} /> : null}
           </div>
         </div>
+        {d.status !== "active" && d.still_trying_utc ? (
+          <div className="banner" role="status">{"IO Store is still installed on this laptop and tries to report (last " +
+            when(d.still_trying_utc) + "). Bring it back to see it again, or remove IO Store from the laptop."}</div>
+        ) : null}
+        {d.status === "active" && d.not_reporting ? (
+          <div className="banner" role="status">{"IO Store has not reported since " + when(d.not_reporting.since_utc) +
+            ", but Intune saw the laptop " + when(d.not_reporting.intune_utc) + ". IO Store may be stopped, removed or " +
+            "broken, or the laptop is away from the office network and the VPN. What this page shows is from its last report."}</div>
+        ) : null}
         {d.admin_session ? (
           <div className="pass adminpass"><b style={{ fontWeight: 600 }}>Admin time on</b>{" until " + when(d.admin_session.ends_utc) + ". "}
             <a href="#/approvals">Change the time or end it</a></div>
@@ -202,6 +217,8 @@ export function DevicePage({ did, tab: askedTab }: { did: number; tab?: string }
             <div className="top">{d.status === "active" ? <StatusDot online={d.online} offlineText={d.offline_text} />
               : <span className="dot off">{(d.removed_text || "Removed") + (d.removed_utc ? " " + when(d.removed_utc) : "")}</span>}
               {d.last_seen_utc ? <span className="small">{"Last report " + when(d.last_seen_utc)}</span> : null}</div>
+            {d.status === "active" && d.fresh === false ? <p className="small muted" style={{ margin: "0 0 8px" }}>
+              {"What is below is from the last report (" + when(d.last_seen_utc) + "): it may have changed since. It is checked again when the laptop reports."}</p> : null}
             <HealthFacts dv={d} />
           </div>
           {d.intune ? <><h2>Intune</h2><div className="card lap"><IntuneFacts i={d.intune} /></div></> : null}

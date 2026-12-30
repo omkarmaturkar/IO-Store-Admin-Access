@@ -3,7 +3,8 @@
   In Intune: Detection rules > Use a custom detection script > this file; "Run script as 32-bit process on
   64-bit clients": No; "Enforce script signature check": No.
 
-  Installed (a line of output and exit code 0) when: HKLM\SOFTWARE\IOStore says version __VERSION__ and not Broken,
+  Installed (a line of output and exit code 0) when: HKLM\SOFTWARE\IOStore says version __VERSION__ OR NEWER (rc.51:
+  IO Store updates itself from the server, so Intune never puts an older version back) and not Broken,
   the "IO Store Agent" service and the watchdog task exist, the program's Python is there, and the protected
   package copy and the watchdog are unchanged. Anything else: no output, so Intune installs the package
   (again). A stopped service or changed program files are not checked here: the watchdog repairs those
@@ -11,6 +12,25 @@
 #>
 $ErrorActionPreference = 'SilentlyContinue'
 $want = '__VERSION__'
+
+# 5.0.0-rc.36 < 5.0.0-rc.51 < 5.0.0 < 5.0.1-rc.1 (as the server's views.version_key); $null when not a version
+function Get-VersionKey([string]$Text) {
+    if ($Text -notmatch '^(\d+)\.(\d+)\.(\d+)(?:-rc\.(\d+))?$') { return $null }
+    $final = if ($Matches[4]) { 0 } else { 1 }
+    $rc = if ($Matches[4]) { [int]$Matches[4] } else { 0 }
+    return @([int]$Matches[1], [int]$Matches[2], [int]$Matches[3], $final, $rc)
+}
+
+function Test-AtLeast([string]$Have, [string]$Want) {
+    $h = Get-VersionKey $Have
+    $w = Get-VersionKey $Want
+    if ($null -eq $h -or $null -eq $w) { return ($Have -eq $Want) }
+    for ($i = 0; $i -lt 5; $i++) {
+        if ($h[$i] -gt $w[$i]) { return $true }
+        if ($h[$i] -lt $w[$i]) { return $false }
+    }
+    return $true
+}
 
 function Get-Sha256([string]$Path) {
     $sha = [System.Security.Cryptography.SHA256]::Create()
@@ -33,7 +53,7 @@ $watchdog = [string]$key.GetValue('WatchdogPath', '')
 $watchdogSum = [string]$key.GetValue('WatchdogSha256', '')
 $key.Close()
 
-if ($version -ne $want -or $broken -eq 1 -or -not $installDir) { exit 0 }
+if (-not (Test-AtLeast $version $want) -or $broken -eq 1 -or -not $installDir) { exit 0 }
 if (-not (Get-Service -Name 'IOStoreAgent')) { exit 0 }
 if (-not (Test-Path -LiteralPath (Join-Path $installDir 'python\python.exe'))) { exit 0 }
 if (-not $zipSum -or (Get-Sha256 $zip) -ne $zipSum) { exit 0 }

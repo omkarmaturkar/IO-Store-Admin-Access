@@ -7,7 +7,8 @@ import { Icon } from "../lib/icons";
 import type { IconName } from "../lib/icons";
 import { PanelContext, RefreshContext } from "../lib/panel";
 import type { DrawerKind, PanelState, RefreshHost } from "../lib/panel";
-import type { Me, MeAnswer, Summary } from "../lib/types";
+import type { Me, MeAnswer, SafetyItem, Summary } from "../lib/types";
+import { Modal } from "../lib/ui";
 import { Drawer } from "./Drawer";
 import { Search } from "./Search";
 import { ActivityPage } from "../pages/Activity";
@@ -107,6 +108,66 @@ function MeMenu({ me }: { me: Me }) {
   );
 }
 
+// rc.51: keyboard shortcuts. G then a letter opens a page; / or Ctrl K searches; ? shows this list.
+const GO_KEYS: { letter: string; href: string; label: string; owner?: boolean }[] = [
+  { letter: "o", href: "#/overview", label: "Overview" },
+  { letter: "a", href: "#/approvals", label: "Approvals" },
+  { letter: "t", href: "#/users?filter=admin_now", label: "Admin time now" },
+  { letter: "l", href: "#/alerts", label: "Alerts" },
+  { letter: "u", href: "#/users", label: "Users" },
+  { letter: "d", href: "#/devices", label: "Devices" },
+  { letter: "y", href: "#/activity", label: "Activity" },
+  { letter: "s", href: "#/store", label: "IO Store" },
+  { letter: "e", href: "#/settings", label: "Settings" },
+  { letter: "i", href: "#/itactivity", label: "IT activity", owner: true },
+];
+
+function typingIn(t: EventTarget | null): boolean {
+  const el = t as HTMLElement | null;
+  if (!el || !el.tagName) return false;
+  return el.isContentEditable || ["INPUT", "TEXTAREA", "SELECT"].indexOf(el.tagName) >= 0;
+}
+
+function ShortcutHelp({ owner, onClose }: { owner: boolean; onClose(): void }) {
+  const rows: [string, string][] = [
+    ["/  or  Ctrl K", "Search people, laptops and apps"],
+    ...GO_KEYS.filter((g) => !g.owner || owner).map((g) => ["G then " + g.letter.toUpperCase(), g.label] as [string, string]),
+    ["R", "Refresh this page"],
+    ["J  /  K", "Approvals: the next or the previous request"],
+    ["A  /  N", "Approvals: approve (asks first) or say no to the request shown"],
+    ["Esc", "Close a side panel or a window"],
+    ["?", "This list"],
+  ];
+  return (
+    <Modal labelledBy="keysTitle" onClose={onClose} className="modal keyhelp">
+      <h2 id="keysTitle">Keyboard shortcuts</h2>
+      <table className="t keys"><tbody>{rows.map(([k, v]) => (
+        <tr key={k}><th scope="row"><span className="kbd">{k}</span></th><td>{v}</td></tr>))}</tbody></table>
+      <div className="btnrow end"><button type="button" className="btn primary" onClick={onClose}>Close</button></div>
+    </Modal>
+  );
+}
+
+/** rc.51: what still leaves the panel or the data unsafe, for IT owners on every page until it is done */
+function SafetyBanner({ items }: { items: SafetyItem[] }) {
+  const [hidden, setHidden] = useState(() => {
+    try { return sessionStorage.getItem("io-safety-hidden") === "1"; } catch { return false; }
+  });
+  if (!items.length || hidden) return null;
+  return (
+    <div className="banner safety" role="status">
+      <Icon name="info" width={2} style={{ color: "var(--warn)", flex: "none" }} />
+      <span><b style={{ fontWeight: 600 }}>{"Before go-live, " + items.length + (items.length === 1 ? " thing is" : " things are") + " not safe yet: "}</b>
+        {items.map((i) => i.title).join("; ") + ". "}
+        <a href="#/settings/security">Open the go-live checks</a></span>
+      <button type="button" className="btn quiet small" onClick={() => {
+        setHidden(true);
+        try { sessionStorage.setItem("io-safety-hidden", "1"); } catch { /* not kept */ }
+      }}>Hide until next sign-in</button>
+    </div>
+  );
+}
+
 function Toast() {
   const t = useToast();
   const show = t.show && !inModal();          // while a dialog is open, it shows the message itself
@@ -127,6 +188,9 @@ export function App() {
   const [updated, setUpdated] = useState<Date>(() => new Date());
   const [turning, setTurning] = useState(false);
   const [newVersion, setNewVersion] = useState("");
+  const [safety, setSafety] = useState<SafetyItem[]>([]);
+  const [keysOpen, setKeysOpen] = useState(false);
+  const [menuOpen, setMenuOpen] = useState(false);       // rc.51: the main menu on a phone
 
   const pageRefresh = useRef<(() => Promise<unknown>) | null>(null);
   const formDirty = useRef(false);               // something typed in a form on this page that is not saved yet
@@ -164,6 +228,7 @@ export function App() {
     }
     formDirty.current = false;
     setDrawer(null);
+    setMenuOpen(false);
     setUpdated(new Date());
     window.scrollTo(0, 0);
     document.title = "IO Store + Admin Access";
@@ -211,6 +276,35 @@ export function App() {
     document.body.classList.toggle("drawer-open", !!drawer);
   }, [drawer]);
 
+  // rc.51: keyboard shortcuts (? shows them). Not while typing, nor with Ctrl, Alt or the Windows key.
+  useEffect(() => {
+    if (!me) return undefined;
+    let goUntil = 0;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.ctrlKey || e.metaKey || e.altKey || typingIn(e.target)) return;
+      if (document.querySelector("dialog[open]")) return;            // a dialog has the keys
+      const k = e.key;
+      if (Date.now() < goUntil) {
+        goUntil = 0;
+        e.stopPropagation();          // the letter after G belongs to G (not to Approvals' A, N, J, K)
+        const g = GO_KEYS.find((x) => x.letter === k.toLowerCase() && (!x.owner || me.role === "owner"));
+        if (g) { e.preventDefault(); window.location.hash = g.href; }
+        return;
+      }
+      if (k === "?") { e.preventDefault(); setKeysOpen(true); }
+      else if (k === "/") {
+        const box = document.getElementById("gsearch") as HTMLInputElement | null;
+        if (box) { e.preventDefault(); box.focus(); }
+      } else if (k === "g" || k === "G") { goUntil = Date.now() + 1500; }
+      else if (k === "r" || k === "R") {
+        const b = document.querySelector(".refreshbar button") as HTMLButtonElement | null;
+        if (b && !b.disabled) { e.preventDefault(); b.click(); }
+      }
+    };
+    document.addEventListener("keydown", onKey, true);       // first, before a page's own keys
+    return () => document.removeEventListener("keydown", onKey, true);
+  }, [me]);
+
   // after an update the server restarts with a new version: an open page reloads itself (or asks first, when
   // something typed in a form is not saved yet)
   const checkVersion = useCallback(() => api<{ version?: string }>("GET", "/api/health", undefined, true).then((r) => {
@@ -223,6 +317,7 @@ export function App() {
   useEffect(() => {
     let liveTimer: number | undefined;
     let interval: number | undefined;
+    let safetyTimer: number | undefined;
     let stopped = false;
     const live = { epoch: "", since: 0, last: 0, timer: 0 as number | undefined };
     function refreshPage(): void {
@@ -261,6 +356,7 @@ export function App() {
       setCsrf(d.csrf);
       setDemo(!!d.demo);
       setSelfUntil(d.self_approval_until || "");
+      setSafety(d.safety_todo || []);
       if (!location.hash) history.replaceState(null, "", "#/overview");
       setRoute(parseHash());
       setMe(d.user);
@@ -274,6 +370,10 @@ export function App() {
         }
         refreshPage();
       }, 30000);
+      safetyTimer = window.setInterval(() => {         // rc.51: the go-live safety items, every 5 minutes
+        api<MeAnswer>("GET", "/api/auth/me?touch=0", undefined, true).then((m) => setSafety(m.safety_todo || []))
+          .catch(() => undefined);
+      }, 300000);
       liveLoop();
       document.addEventListener("visibilitychange", onVisible);
     }).catch(failed);
@@ -281,6 +381,7 @@ export function App() {
       stopped = true;
       window.clearTimeout(liveTimer);
       window.clearInterval(interval);
+      window.clearInterval(safetyTimer);
       window.removeEventListener("hashchange", onHash);
       document.removeEventListener("visibilitychange", onVisible);
     };
@@ -296,10 +397,12 @@ export function App() {
       <div className="shell">
         <nav className="side" aria-label="Main">
           <div className="sidein">
+            <button type="button" className="btn quiet small menubtn" aria-expanded={menuOpen ? "true" : "false"} aria-controls="nav"
+              onClick={() => setMenuOpen(!menuOpen)}><Icon name={menuOpen ? "x" : "menu"} size={18} />{menuOpen ? "Close" : "Menu"}</button>
             <a className="brand" href="#/overview" title="Overview" aria-label="IO Store + Admin Access: go to the Overview">
               <img className="night-only" src="/assets/logo-white.png" alt="" />
               <img className="day-only" src="/assets/logo-navy.png" alt="" /><span>IO Store + Admin Access</span></a>
-            <div className="nav" id="nav">
+            <div className={"nav" + (menuOpen ? " open" : "")} id="nav">
               {NAV.filter((n) => !n.owner || (me && me.role === "owner")).map((n) => [
                 n.group ? <div key={"g" + n.group} className="navgrp" aria-hidden="true">{n.group}</div> : null,
                 <a key={n.key} className={"nv" + (nav === n.key ? " on" : "")} href={n.href} data-nav={n.key}
@@ -313,7 +416,7 @@ export function App() {
                 </a>,
               ])}
             </div>
-            <div className="foot">
+            <div className={"foot" + (menuOpen ? " open" : "")}>
               <div className="mode" role="group" aria-label="Theme">
                 <button type="button" id="darkBtn" aria-pressed={light ? "false" : "true"} onClick={() => setLight(false)}>
                   <Icon name="moon" size={14} width={2} />Dark</button>
@@ -362,6 +465,7 @@ export function App() {
               )}
             </div>
           </header>
+          {me && me.role === "owner" ? <SafetyBanner items={safety} /> : null}
           <div className="banner" id="demoBanner" style={{ display: demo ? "" : "none" }}>
             <Icon name="info" width={2} style={{ color: "var(--warn)", flex: "none" }} />
             <span>Demo data: made-up people and laptops, only for checking the screens. Your real server is at <span className="mono">http://127.0.0.1:8600</span>.</span>
@@ -393,6 +497,7 @@ export function App() {
         </PanelContext.Provider>
       ) : null}
       {modal && state ? <PanelContext.Provider value={state}>{modal}</PanelContext.Provider> : null}
+      {keysOpen ? <ShortcutHelp owner={!!me && me.role === "owner"} onClose={() => setKeysOpen(false)} /> : null}
     </>
   );
 }

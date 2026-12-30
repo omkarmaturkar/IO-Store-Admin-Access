@@ -33,7 +33,7 @@ from starlette.routing import Mount, Route
 from starlette.staticfiles import StaticFiles
 
 from . import (VERSION, activity, admintime, adminwatch, agentapi, appsizes, golive, joining, offsite, retention, summary, alertq, alerts, approvals, audit, backup, enroll, graph,
-               iconbank, itactivity, knownaccts, live, mailer, msauth, otherapps, otherupdates, panelnet, people, policy, requestrules, sdnotify, security,
+               iconbank, itactivity, knownaccts, live, mailer, msauth, otherapps, otherupdates, panelnet, people, policy, requestrules, sdnotify, security, selfupdate,
                selfapproval, selfcheck, store, updates, views)
 from .db import Database
 
@@ -283,6 +283,9 @@ class Housekeeping(threading.Thread):
                     # the Microsoft Store's logo for apps no laptop has yet (rc.34; internet, in its own thread)
                     if store_logos_here(self.db, self.cfg):
                         threading.Thread(target=self._store_logos, name="store-logos", daemon=True).start()
+                if rounds % 10 == 5:
+                    views.check_not_reporting(self.db)  # rc.51: IO Store silent while Intune sees the laptop
+                    alertq.close_quiet(self.db)         # rc.51: one-moment alerts quiet for 7 days close
                 if rounds % 10 == 0:
                     security.remove_old_sessions(self.db, self.cfg)
                     agentapi.clean_old_ids(self.db)
@@ -313,6 +316,7 @@ def _named(worker, name: str):
 # --------------------------------------------------------------------------- the app
 def create_app(cfg, db: Database | None = None, start_workers: bool = True) -> Starlette:
     db = db or Database(cfg)
+    alerts.set_base_url(cfg["base_url"])             # rc.51: Teams messages open the exact page
     limiter = security.AddressLimiter()
     register_limiter = security.AddressLimiter(limit=10, window=600)
     join_limiter = security.AddressLimiter(limit=120, window=600)   # every challenge and join counts
@@ -411,9 +415,13 @@ def create_app(cfg, db: Database | None = None, start_workers: bool = True) -> S
         # ?touch=0 is used by the page's background check, so it does not count as activity
         s = await need(request, touch=request.query_params.get("touch") != "0")
         user = {k: v for k, v in s.items() if k not in ("csrf",)}
+        # rc.51: what still leaves the panel or the data unsafe (IT owners see it on every page until it is done)
+        todo = (await run_in_threadpool(lambda: golive.urgent(db, cfg, offsite.view(db, cfg)))
+                if s.get("role") == "owner" and not is_demo() else [])
         return JSONResponse({"user": user, "csrf": s["csrf"], "idle_minutes": cfg["session_idle_minutes"],
                              "version": VERSION, "org_name": cfg["org_name"], "demo": is_demo(),
-                             "self_approval_until": await run_in_threadpool(selfapproval.until, db)})
+                             "self_approval_until": await run_in_threadpool(selfapproval.until, db),
+                             "safety_todo": todo})
 
     async def api_password(request: Request):
         s = await need(request, csrf=True)
@@ -1477,8 +1485,21 @@ def create_app(cfg, db: Database | None = None, start_workers: bool = True) -> S
         q = request.query_params
         result = await run_in_threadpool(people.people_list, db, q.get("filter", "all"), q.get("q", ""),
                                          int_param(request, "limit", 50, 1, 200),
-                                         int_param(request, "offset", 0, 0, 1000000))
+                                         int_param(request, "offset", 0, 0, 1000000),
+                                         q.get("sort", ""), q.get("desc") == "1")
         return JSONResponse(result)
+
+    async def api_people_csv(request: Request):
+        """rc.51: the Users list as a CSV file, with the filter, search and sort in use."""
+        s = await need(request)
+        q = request.query_params
+        text = await run_in_threadpool(people.people_csv, db, q.get("filter", "all"), q.get("q", ""),
+                                       q.get("sort", ""), q.get("desc") == "1")
+        await run_in_threadpool(audit.record, db, "LOG_DOWNLOADED", "Users list downloaded as CSV",
+                                actor=actor_of(s), details={"filter": q.get("filter", "all"), "q": q.get("q", "")})
+        name = f"users-{datetime.now().strftime('%Y%m%d-%H%M')}.csv"
+        return Response("\ufeff" + text, media_type="text/csv; charset=utf-8",
+                        headers={"Content-Disposition": f'attachment; filename="{name}"'})
 
     async def api_person(request: Request):
         await need(request)
@@ -1679,7 +1700,57 @@ def create_app(cfg, db: Database | None = None, start_workers: bool = True) -> S
         q = request.query_params
         return JSONResponse(await run_in_threadpool(
             views.devices_list, db, q.get("filter", "all"), q.get("q", ""),
-            int_param(request, "limit", 100, 1, 500), int_param(request, "offset", 0, 0, 1000000)))
+            int_param(request, "limit", 100, 1, 500), int_param(request, "offset", 0, 0, 1000000),
+            q.get("sort", ""), q.get("desc") == "1"))
+
+    async def api_devices_csv(request: Request):
+        """rc.51: the Devices list as a CSV file, with the filter, search and sort in use."""
+        s = await need(request)
+        q = request.query_params
+        text = await run_in_threadpool(views.devices_csv, db, q.get("filter", "all"), q.get("q", ""),
+                                       q.get("sort", ""), q.get("desc") == "1")
+        await run_in_threadpool(audit.record, db, "LOG_DOWNLOADED", "Devices list downloaded as CSV",
+                                actor=actor_of(s), details={"filter": q.get("filter", "all"), "q": q.get("q", "")})
+        name = f"laptops-{datetime.now().strftime('%Y%m%d-%H%M')}.csv"
+        return Response("\ufeff" + text, media_type="text/csv; charset=utf-8",
+                        headers={"Content-Disposition": f'attachment; filename="{name}"'})
+
+    async def api_devices_bulk(request: Request):
+        """rc.51: one action on many laptops (ticked in Devices): check the agent, update their apps, remove (an IT
+        owner), bring back (an IT owner). Each laptop is done on its own; the answer says how each went."""
+        s = await need(request, roles=("owner", "approver"), csrf=True)
+        data = await read_json(request)
+        action = data.get("action")
+        ids = data.get("ids")
+        if action not in ("check", "update", "remove", "bring_back"):
+            raise ApiError(400, "action must be check, update, remove or bring_back.")
+        if action in ("remove", "bring_back") and s.get("role") != "owner":
+            raise ApiError(403, "Only an IT owner can remove laptops or bring them back.")
+        if not isinstance(ids, list) or not ids or len(ids) > 500 or \
+                not all(isinstance(i, int) and not isinstance(i, bool) for i in ids):
+            raise ApiError(400, "ids must be a list of 1 to 500 laptop numbers.")
+        actor = actor_of(s)
+
+        def work() -> dict:
+            done, failed = [], []
+            for did in dict.fromkeys(ids):
+                try:
+                    if action == "check":
+                        approvals.check_device(db, did, actor)
+                    elif action == "update":
+                        otherupdates.update_by_it(db, did, "all", actor)
+                    elif action == "remove":
+                        if not agentapi.remove_device(db, did, actor):
+                            raise ValueError("not a laptop in use")
+                    elif not agentapi.bring_back(db, did, actor):
+                        raise ValueError("only a laptop removed in the admin panel can be brought back")
+                    done.append(did)
+                except (approvals.RequestError, otherupdates.OtherUpdatesError) as exc:
+                    failed.append({"id": did, "why": exc.message})
+                except ValueError as exc:
+                    failed.append({"id": did, "why": str(exc)})
+            return {"ok": True, "done": done, "failed": failed}
+        return JSONResponse(await run_in_threadpool(work))
 
     async def api_device(request: Request):
         await need(request)
@@ -1759,6 +1830,65 @@ def create_app(cfg, db: Database | None = None, start_workers: bool = True) -> S
             raise ApiError(404, "This laptop does not exist or was already removed.")
         return JSONResponse({"ok": True})
 
+    # ---------------------------------------------------------------- API: IO Store updates itself (rc.51)
+    async def api_self_update(request: Request):
+        await need(request, roles=("owner",))
+        return JSONResponse(await run_in_threadpool(selfupdate.view, db))
+
+    async def api_self_update_upload(request: Request):
+        s = await need(request, roles=("owner",), csrf=True)
+        try:
+            up = selfupdate.UpdateUpload(cfg, urllib.parse.unquote(request.headers.get("x-file-name", "")))
+        except store.StoreError as exc:
+            raise ApiError(exc.status, exc.message)
+        try:
+            async for chunk in request.stream():
+                if chunk:
+                    up.write(chunk)
+            result = await run_in_threadpool(up.finish, db, actor_of(s))
+        except store.StoreError as exc:
+            up.abort()
+            raise ApiError(exc.status, exc.message)
+        except BodyTooLarge:
+            up.abort()
+            raise ApiError(413, f"The file is larger than {cfg['max_upload_mb']} MB.")
+        except BaseException:
+            up.abort()
+            raise
+        return JSONResponse({"ok": True, **result})
+
+    async def api_self_update_release(request: Request):
+        s = await need(request, roles=("owner",), csrf=True)
+        data = await read_json(request)
+        try:
+            return JSONResponse(await run_in_threadpool(selfupdate.release, db, cfg, data.get("sha256"),
+                                                        data.get("sig"), actor_of(s), data.get("new_key") is True))
+        except selfupdate.SelfUpdateError as exc:
+            raise ApiError(exc.status, exc.message)
+
+    async def api_self_update_ring(request: Request):
+        s = await need(request, roles=("owner",), csrf=True)
+        data = await read_json(request)
+        try:
+            return JSONResponse(await run_in_threadpool(selfupdate.set_ring, db, data.get("ring"), actor_of(s)))
+        except selfupdate.SelfUpdateError as exc:
+            raise ApiError(exc.status, exc.message)
+
+    async def api_self_update_retry(request: Request):
+        s = await need(request, roles=("owner",), csrf=True)
+        try:
+            return JSONResponse(await run_in_threadpool(selfupdate.retry, db, request.path_params["did"], actor_of(s)))
+        except selfupdate.SelfUpdateError as exc:
+            raise ApiError(exc.status, exc.message)
+
+    async def api_device_bring_back(request: Request):
+        s = await need(request, roles=("owner",), csrf=True)
+        ok = await run_in_threadpool(agentapi.bring_back, db, request.path_params["did"], actor_of(s))
+        if not ok:
+            raise ApiError(409, "Only a laptop removed in the admin panel can be brought back (and no other laptop in "
+                                "use may have its name).")
+        return JSONResponse({"ok": True})
+
     # ---------------------------------------------------------------- API: the laptop agent
     def agent_error(exc: agentapi.AgentError) -> JSONResponse:
         return JSONResponse(exc.body(), status_code=exc.status)
@@ -1831,7 +1961,15 @@ def create_app(cfg, db: Database | None = None, start_workers: bool = True) -> S
         return handler
 
     def heartbeat_work(device, data, address):
+        old_version = device.get("agent_version") or ""
         answer = agentapi.heartbeat(db, device, data, address, cfg["org_name"])
+        try:                                                # rc.51: IO Store updates itself from this server
+            selfupdate.after_heartbeat(db, device["id"], old_version, str(data.get("agent_version") or ""))
+            upd = selfupdate.offer(db, device["id"])
+            if upd:
+                answer["self_update"] = upd
+        except Exception:  # noqa: BLE001 - never a reason for a heartbeat to fail
+            log.exception("The IO Store update could not be offered")
         answer["notice"] = policy.notice_for_agent(cfg)     # what the IO Store app shows when the server is away
         # jobs the agent took before it restarted (and is not doing now) fail at once, with the reason
         approvals.fail_interrupted(db, device["id"], data.get("uptime_seconds"), data.get("busy_job"),
@@ -1847,6 +1985,7 @@ def create_app(cfg, db: Database | None = None, start_workers: bool = True) -> S
     api_agent_heartbeat = agent_handler(heartbeat_work)
     api_agent_inventory = agent_handler(lambda device, data, address: agentapi.inventory(db, device, data))
     api_agent_sizes = agent_handler(lambda device, data, address: appsizes.save(db, device, data))
+    api_agent_self_update = agent_handler(lambda device, data, address: selfupdate.report(db, device, data, address))
     # rc.50: IO Store is being removed from the laptop (Remove-IOStore.ps1 or the package's uninstall)
     api_agent_goodbye = agent_handler(lambda device, data, address: agentapi.goodbye(db, device, data, address))
     api_agent_events = agent_handler(
@@ -1925,7 +2064,9 @@ def create_app(cfg, db: Database | None = None, start_workers: bool = True) -> S
         except agentapi.AgentError as exc:
             return agent_error(exc)
         sha = str(data.get("sha256") or "").lower()
-        if not store.SHA_RE.match(sha) or not await run_in_threadpool(approvals.file_allowed, db, device["id"], sha):
+        allowed = store.SHA_RE.match(sha) and (await run_in_threadpool(approvals.file_allowed, db, device["id"], sha)
+                                               or await run_in_threadpool(selfupdate.file_allowed, db, device["id"], sha))
+        if not allowed:
             return JSONResponse({"error": "No install job on this laptop uses this file.", "code": "no_file"},
                                 status_code=404)
         path = store.file_path(cfg, sha)
@@ -2021,6 +2162,8 @@ def create_app(cfg, db: Database | None = None, start_workers: bool = True) -> S
         Route("/api/admin/it-activity/sign-out", api_it_activity_sign_out, methods=["POST"]),
         Route("/api/admin/overview", api_overview, methods=["GET"]),
         Route("/api/admin/devices", api_devices, methods=["GET"]),
+        Route("/api/admin/devices.csv", api_devices_csv, methods=["GET"]),
+        Route("/api/admin/devices/bulk", api_devices_bulk, methods=["POST"]),
         Route("/api/admin/devices/{did:int}", api_device, methods=["GET"]),
         Route("/api/admin/devices/{did:int}/events", api_device_events, methods=["GET"]),
         Route("/api/admin/devices/{did:int}/apps", api_device_apps, methods=["GET"]),
@@ -2059,6 +2202,7 @@ def create_app(cfg, db: Database | None = None, start_workers: bool = True) -> S
         Route("/api/admin/settings/summary/send", api_summary_send, methods=["POST"]),
         Route("/api/admin/summary", api_summary, methods=["GET"]),
         Route("/api/admin/people", api_people, methods=["GET"]),
+        Route("/api/admin/people.csv", api_people_csv, methods=["GET"]),
         Route("/api/admin/people/{pid:int}", api_person, methods=["GET"]),
         Route("/api/admin/people/{pid:int}/events", api_person_events, methods=["GET"]),
         Route("/api/admin/people/{pid:int}/events.csv", api_person_events_csv, methods=["GET"]),
@@ -2073,6 +2217,12 @@ def create_app(cfg, db: Database | None = None, start_workers: bool = True) -> S
         Route("/api/admin/joins", api_joins, methods=["GET"]),
         Route("/api/admin/joins/{jid:int}/{what:str}", api_join_decide, methods=["POST"]),
         Route("/api/admin/devices/{did:int}/remove", api_device_remove, methods=["POST"]),
+        Route("/api/admin/devices/{did:int}/bring-back", api_device_bring_back, methods=["POST"]),
+        Route("/api/admin/self-update", api_self_update, methods=["GET"]),
+        Route("/api/admin/self-update/upload", api_self_update_upload, methods=["POST"]),
+        Route("/api/admin/self-update/release", api_self_update_release, methods=["POST"]),
+        Route("/api/admin/self-update/ring", api_self_update_ring, methods=["POST"]),
+        Route("/api/admin/self-update/retry/{did:int}", api_self_update_retry, methods=["POST"]),
         Route("/api/agent/register", api_agent_register, methods=["POST"]),
         Route("/api/agent/join/challenge", api_agent_join_challenge, methods=["POST"]),
         Route("/api/agent/join", api_agent_join, methods=["POST"]),
@@ -2080,6 +2230,7 @@ def create_app(cfg, db: Database | None = None, start_workers: bool = True) -> S
         Route("/api/agent/inventory", api_agent_inventory, methods=["POST"]),
         Route("/api/agent/sizes", api_agent_sizes, methods=["POST"]),
         Route("/api/agent/goodbye", api_agent_goodbye, methods=["POST"]),
+        Route("/api/agent/self-update", api_agent_self_update, methods=["POST"]),
         Route("/api/agent/events", api_agent_events, methods=["POST"]),
         Route("/api/agent/store", api_agent_store, methods=["POST"]),
         Route("/api/agent/library", api_agent_library, methods=["POST"]),

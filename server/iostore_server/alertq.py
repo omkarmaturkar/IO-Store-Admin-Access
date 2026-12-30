@@ -65,6 +65,16 @@ def keys_for(type_: str, summary: str, details: dict) -> tuple[list[tuple[str, s
         return [], [("*", "The laptop was removed in the admin panel")]
     if type_ == "LAPTOP_REMOVED_IN_ADMIN_TIME":
         return [("admin_end:removed", "admin_end", summary)], []
+    # rc.51: IO Store silent while Intune sees the laptop; closes when the laptop reports again
+    if type_ == "LAPTOP_NOT_REPORTING":
+        return [("agent:silent", "agent", summary)], []
+    if type_ == "SELF_UPDATE_FAILED":                     # rc.51: after the last try only (the others are warnings)
+        return [("agent:update", "agent", summary)], []
+    if type_ in ("SELF_UPDATE_DONE", "IT_SELF_UPDATE_RETRY"):
+        return [], [("agent:update", "IO Store is up to date again" if type_ == "SELF_UPDATE_DONE"
+                     else "IT asked the laptop to try again")]
+    if type_ in ("LAPTOP_ONLINE", "LAPTOP_AGENT_BACK", "LAPTOP_BROUGHT_BACK"):
+        return [], [("agent:silent", "The laptop reports again")]
     if type_ == "HEALTH_PROBLEM":
         return [(f"health:{_low(f)}", "health", f"{HEALTH_NAMES.get(_low(f), str(f))} is off")
                 for f in (d.get("off") or []) if _low(f)] or [("health:?", "health", summary)], []
@@ -181,6 +191,26 @@ def on_event(c: sqlite3.Connection, seq: int, ts: str, type_: str, severity: str
             c.execute("UPDATE alerts SET status='resolved', resolved_utc=?, resolved_by='automatic', resolved_how='auto', "
                       "note=? WHERE id=?", (ts, why[:300], row["id"]))
             c.execute("INSERT OR IGNORE INTO alert_events(alert_id, seq) VALUES(?,?)", (row["id"], seq))
+
+
+# rc.51: alerts about one moment (a program stopped, a password sign-in, anything else) close by themselves after this
+# many days with nothing new; they stay in the activity log
+QUIET_DAYS = 7
+QUIET_PREFIXES = ("blocked:", "signin:", "other:")
+
+
+def close_quiet(db: Database) -> int:
+    """Closes open or acknowledged alerts of QUIET_PREFIXES with nothing new for QUIET_DAYS. Returns how many."""
+    cutoff = (parse_utc(now_utc()) - timedelta(days=QUIET_DAYS)).strftime(ISO)
+    now = now_utc()
+    with db.tx() as c:
+        rows = [r["id"] for r in c.execute("SELECT id, akey FROM alerts WHERE status!='resolved' AND last_utc < ?",
+                                           (cutoff,)).fetchall()
+                if any(str(r["akey"]).startswith(p) for p in QUIET_PREFIXES)]
+        for aid in rows:
+            c.execute("UPDATE alerts SET status='resolved', resolved_utc=?, resolved_by='automatic', resolved_how='auto', "
+                      "note=? WHERE id=?", (now, f"Closed by itself: nothing new for {QUIET_DAYS} days", aid))
+    return len(rows)
 
 
 def fill(db: Database) -> int:

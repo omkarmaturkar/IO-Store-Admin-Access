@@ -1043,9 +1043,11 @@ def check_file_name(name: str) -> str:
 class Upload:
     """Receives an installer file in pieces: counts, hashes and writes it to a temporary file."""
 
+    check_name = staticmethod(check_file_name)       # rc.51: the IO Store's own update file has its own rule
+
     def __init__(self, cfg, file_name: str):
         self.cfg = cfg
-        self.file_name = check_file_name(file_name)
+        self.file_name = self.check_name(file_name)
         self.limit = int(cfg["max_upload_mb"]) * 1024 * 1024
         self.hash = hashlib.sha256()
         self.size = 0

@@ -11,6 +11,21 @@ export function LaptopTag({ name, big }: { name: ReactNode; big?: boolean }) {
   return <span className={"tag" + (big ? " big" : "")}>{name}</span>;
 }
 
+/** rc.51: a column title that sorts its list (a second click: the other way) */
+export function SortTh({ k, label, sort, desc, onSort, className }: {
+  k: string; label: string; sort: string; desc: boolean; onSort(k: string, desc: boolean): void; className?: string;
+}) {
+  const on = sort === k;
+  return (
+    <th scope="col" className={className} aria-sort={on ? (desc ? "descending" : "ascending") : "none"}>
+      <button type="button" className="sortbtn" onClick={() => onSort(k, on ? !desc : false)}
+        title={"Sort by " + label.toLowerCase() + (on ? (desc ? " (A to Z, oldest first)" : " (the other way)") : "")}>
+        {label}<span className="sortmark" aria-hidden="true">{on ? (desc ? "\u25BC" : "\u25B2") : ""}</span>
+      </button>
+    </th>
+  );
+}
+
 export function StatusDot({ online, offlineText }: { online: boolean | undefined; offlineText?: string | null }) {
   return online ? <span className="dot">Online</span> : <span className="dot off">{offlineText || "Offline"}</span>;
 }

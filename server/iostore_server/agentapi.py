@@ -143,6 +143,17 @@ class AgentAuth:
                      severity="warn", actor=f"agent ({address})", device_id=device["id"],
                      person_id=device["person_id"], details={"reason": reason, "address": address})
 
+    def _knock(self, device: dict) -> None:
+        last = parse_utc(device.get("knock_utc") or "")
+        now = now_utc()
+        if last and (parse_utc(now) - last).total_seconds() < 300:
+            return
+        try:
+            with self.db.tx() as c:
+                c.execute("UPDATE devices SET knock_utc=? WHERE id=?", (now, device["id"]))
+        except Exception:  # noqa: BLE001 - never a reason to answer differently
+            log.exception("A removed laptop's try could not be kept")
+
     def verify(self, method: str, path: str, headers, body: bytes, address: str) -> dict:
         dev = headers.get("x-io-device", "")
         ts = headers.get("x-io-time", "")
@@ -162,15 +173,22 @@ class AgentAuth:
         # rc.50: a laptop whose own uninstall said goodbye but kept its key comes back by itself when IO Store is
         # installed again (its key proves it is the same laptop); one IT removed, or whose key was deleted, does not
         comes_back = device["status"] == "retired" and device.get("removed_how") == "uninstall"
-        if device["status"] != "active" and not comes_back:
-            raise AgentError(403, "This laptop was removed. Install the current IO Store package: the laptop joins "
-                             "again by itself.", "removed")
+        removed = device["status"] != "active" and not comes_back
         try:
             key = Ed25519PublicKey.from_public_bytes(base64.b64decode(device["public_key"]))
             key.verify(base64.b64decode(sig, validate=True), signing_text(method, path, ts, nonce, body))
         except (InvalidSignature, ValueError, TypeError):
+            if removed:
+                raise AgentError(403, "This laptop was removed. Install the current IO Store package: the laptop "
+                                 "joins again by itself.", "removed")
             self._log_refused(device, "the signature does not match the laptop's key", address)
             raise AgentError(401, "The signature does not match this laptop's key.", "bad_signature")
+        if removed:
+            # rc.51: a removed laptop whose IO Store still reports, signed with its key: kept (at most every 5
+            # minutes) so the panel can say so and offer Bring back
+            self._knock(device)
+            raise AgentError(403, "This laptop was removed. Install the current IO Store package: the laptop joins "
+                             "again by itself.", "removed")
         if not self.nonces.add(device["id"], nonce):
             self._log_refused(device, "the same request was sent twice", address)
             raise AgentError(401, "This request was already used.", "replay")
@@ -233,8 +251,8 @@ def put_device(c, f: dict, address: str, now: str, recent: str = "block") -> tup
         return int(cur.lastrowid), None, "replaced", old_name
     how = "back" if row["status"] != "active" else "again"
     c.execute("UPDATE devices SET public_key=?, serial=?, model=?, os_version=?, agent_version=?, "
-              "registered_utc=?, last_ip=?, status='active', baseline_json=NULL, removed_utc=NULL, removed_how=NULL "
-              "WHERE id=?",
+              "registered_utc=?, last_ip=?, status='active', baseline_json=NULL, removed_utc=NULL, removed_how=NULL, "
+              "knock_utc=NULL WHERE id=?",
               (f["public_key"], f["serial"] or row["serial"], f["model"], f["os_version"], f["agent_version"], now,
                address, row["id"]))
     return int(row["id"]), row["person_id"], how, None
@@ -319,6 +337,25 @@ def remove_device(db: Database, device_id: int, actor: str) -> bool:
     return True
 
 
+def bring_back(db: Database, device_id: int, actor: str) -> bool:
+    """rc.51: undo "Remove this laptop" (only for a laptop IT removed: its key is still on it, so its IO Store reports
+    again at its next try, at most 10 minutes)."""
+    with db.tx() as c:
+        row = c.execute("SELECT * FROM devices WHERE id=?", (device_id,)).fetchone()
+        if not row or row["status"] == "active" or row["removed_how"] != "it":
+            return False
+        clash = c.execute("SELECT id FROM devices WHERE name=? AND id<>? AND status='active'",
+                          (row["name"], device_id)).fetchone()
+        if clash:
+            return False
+        c.execute("UPDATE devices SET status='active', removed_utc=NULL, removed_how=NULL, knock_utc=NULL WHERE id=?",
+                  (device_id,))
+    audit.record(db, "LAPTOP_BROUGHT_BACK", f"{row['name']} brought back in the admin panel; its agent reports again",
+                 severity="warn", actor=actor, device_id=device_id, person_id=row["person_id"],
+                 details={"still_trying_utc": row["knock_utc"]})
+    return True
+
+
 def goodbye(db: Database, device: dict, data: dict, address: str) -> dict:
     """POST /api/agent/goodbye (rc.50): IO Store is being removed from this laptop (the removal script, or the
     laptop package's uninstall). Sent with the laptop's own signature before anything is deleted, so the panel
@@ -362,8 +399,8 @@ def come_back(db: Database, device: dict, address: str) -> dict:
     """A laptop whose plain uninstall said goodbye (key kept) reported again: IO Store is installed again."""
     now = now_utc()
     with db.tx() as c:
-        cur = c.execute("UPDATE devices SET status='active', removed_utc=NULL, removed_how=NULL WHERE id=? "
-                        "AND status='retired' AND removed_how='uninstall'", (device["id"],))
+        cur = c.execute("UPDATE devices SET status='active', removed_utc=NULL, removed_how=NULL, knock_utc=NULL "
+                        "WHERE id=? AND status='retired' AND removed_how='uninstall'", (device["id"],))
         changed = bool(cur.rowcount)
         row = c.execute("SELECT * FROM devices WHERE id=?", (device["id"],)).fetchone()
     if changed:

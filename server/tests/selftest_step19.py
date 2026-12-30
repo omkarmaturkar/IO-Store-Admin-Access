@@ -111,7 +111,8 @@ def files_part() -> None:
     if dev:
         check("The panel: Devices has an IO Store column (older ones marked, also for screen readers) and Show: Older IO "
               "Store; the search says it finds versions",
-              '<th scope="col">IO Store</th>' in dev and "function VersionCell(" in dev
+              ('<th scope="col">IO Store</th>' in dev or '<SortTh k="version" label="IO Store"' in dev)
+              and "function VersionCell(" in dev
               and '<span className="sr">, older than {newest}</span>' in dev and 'key: "older", label: "Older IO Store"' in dev
               and "serial or version" in dev)
         check("The panel: the Overview's agent versions are links to the laptops with each version",

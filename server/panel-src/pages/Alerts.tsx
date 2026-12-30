@@ -86,7 +86,9 @@ export function AlertsPage({ params }: { params: Record<string, string> }) {
   });
   const [data, setData] = useState<AlertsAnswer | null>(null);
   const [selected, setSelected] = useState<Record<number, boolean>>({});
-  const [expanded, setExpanded] = useState<Record<number, boolean>>({});
+  // rc.51: a Teams message or an email can open one alert (#/alerts?device=..&open=ID)
+  const [expanded, setExpanded] = useState<Record<number, boolean>>(() =>
+    (/^\d+$/.test(params.open || "") ? { [+params.open]: true } : {}));
   const [bulkNote, setBulkNote] = useState("");
   const [stamp, setStamp] = useState(0);
 

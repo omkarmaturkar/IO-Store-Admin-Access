@@ -59,6 +59,9 @@ Step 'Watchdog task removed' {
     # the second clean-up of admin time (the agent makes it while admin time runs)
     $b = Get-ScheduledTask -TaskPath $IOS.TaskPath -TaskName 'AdminTimeEnd' -ErrorAction SilentlyContinue
     if ($b) { Unregister-ScheduledTask -TaskPath $IOS.TaskPath -TaskName 'AdminTimeEnd' -Confirm:$false }
+    # rc.51: the one-time task of IO Store's own update (the agent makes it and removes it)
+    $u = Get-ScheduledTask -TaskPath $IOS.TaskPath -TaskName 'IO Store Update' -ErrorAction SilentlyContinue
+    if ($u) { Unregister-ScheduledTask -TaskPath $IOS.TaskPath -TaskName 'IO Store Update' -Confirm:$false }
     try {
         $sched = New-Object -ComObject 'Schedule.Service'
         $sched.Connect()
@@ -125,6 +128,10 @@ Step 'Registry key removed' {
     if (Test-Path -LiteralPath $IOS.RegKey) { Remove-Item -LiteralPath $IOS.RegKey -Recurse -Force }
 }
 if ($lock) { $lock.Dispose(); $lock = $null }
+Step 'IO Store update files removed' {
+    $upd = Join-Path $IOS.Root 'Update'
+    if (Test-Path -LiteralPath $upd) { Remove-Item -LiteralPath $upd -Recurse -Force }
+}
 Step 'Protected package copy removed' {
     if (Test-Path -LiteralPath $IOS.PackageDir) { Remove-Item -LiteralPath $IOS.PackageDir -Recurse -Force }
 }

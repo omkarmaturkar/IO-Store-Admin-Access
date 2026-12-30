@@ -4,7 +4,8 @@ import { api, failed } from "../lib/api";
 import { hm, plural, when } from "../lib/format";
 import { keepAddress, useAlive, usePageRefresh, usePanel } from "../lib/panel";
 import type { AdminState, Paged } from "../lib/types";
-import { AdminCell, ChipGroup, DeviceLink, Pager, SearchBox, StatusDot } from "../lib/ui";
+import { Icon } from "../lib/icons";
+import { AdminCell, ChipGroup, DeviceLink, Pager, SearchBox, SortTh, StatusDot } from "../lib/ui";
 
 interface PersonRow {
   id: number; initials: string; name: string; upn: string; department?: string | null; job_title?: string | null;
@@ -21,20 +22,25 @@ export function UsersPage({ params }: { params: Record<string, string> }) {
   const [filter, setFilter] = useState(params.filter || "all");
   const [q, setQ] = useState(params.q || "");
   const [offset, setOffset] = useState(0);
+  const [sort, setSort] = useState(params.sort || "");
+  const [desc, setDesc] = useState(params.desc === "1");
   const [d, setD] = useState<PeopleAnswer | null>(null);
   const [sub, setSub] = useState("Loading...");
-  const state = useRef({ filter, q, offset });
-  state.current = { filter, q, offset };
+  const state = useRef({ filter, q, offset, sort, desc });
+  state.current = { filter, q, offset, sort, desc };
 
   useEffect(() => {
-    keepAddress("users", { filter: filter !== "all" ? filter : "", q });
+    keepAddress("users", { filter: filter !== "all" ? filter : "", q, sort, desc: desc ? "1" : "" });
     markNav(filter === "admin_now" ? "adminnow" : "users");
-  }, [filter, q, markNav]);
+  }, [filter, q, sort, desc, markNav]);
+  const onSort = (k: string, dsc: boolean) => { setSort(k); setDesc(dsc); setOffset(0); };
+  const listQuery = () => "filter=" + encodeURIComponent(filter) + "&q=" + encodeURIComponent(q) +
+    (sort ? "&sort=" + sort + (desc ? "&desc=1" : "") : "");
 
   async function loadList(background: boolean): Promise<void> {
     const s = state.current;
     const url = "/api/admin/people?filter=" + encodeURIComponent(s.filter) + "&q=" + encodeURIComponent(s.q) +
-      "&limit=50&offset=" + s.offset;
+      "&limit=50&offset=" + s.offset + (s.sort ? "&sort=" + s.sort + (s.desc ? "&desc=1" : "") : "");
     const r = await api<PeopleAnswer>("GET", url, undefined, background);
     if (alive.current) setD(r);
   }
@@ -49,15 +55,19 @@ export function UsersPage({ params }: { params: Record<string, string> }) {
     if (first.current) { first.current = false; return; }
     loadList(false).catch(failed);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [filter, q, offset]);
+  }, [filter, q, offset, sort, desc]);
   usePageRefresh(() => loadAll(true));
 
   const counts = d ? d.counts : null;
   return (
     <div className="sect" style={{ gap: "24px" }}>
       <div className="head"><div><h1>Users</h1><div className="sub">{sub}</div></div>
-        <SearchBox id="q" label="Search users or laptops" placeholder="Search name, email or laptop" value={q}
-          onInput={(v) => { setQ(v); setOffset(0); }} /></div>
+        <div className="headright">
+          <SearchBox id="q" label="Search users or laptops" placeholder="Search name, email or laptop" value={q}
+            onInput={(v) => { setQ(v); setOffset(0); }} />
+          <a className="btn" download="" href={"/api/admin/people.csv?" + listQuery()}
+            title="Everyone in this list (filter, search and sort as shown) as a CSV file for Excel">
+            <Icon name="download" />Download list</a></div></div>
       <div>{counts ? (
         <ChipGroup label="Show" selected={filter} onPick={(key) => { setFilter(key); setOffset(0); }} items={[
           { key: "all", label: "Everyone", count: counts.all },
@@ -75,8 +85,12 @@ export function UsersPage({ params }: { params: Record<string, string> }) {
       ) : (
         <table className="t">
           <thead><tr>
-            <th scope="col">User</th><th scope="col" className="opt">Department</th><th scope="col">Laptop</th>
-            <th scope="col">Status</th><th scope="col">Admin time</th><th scope="col">Last thing that happened</th>
+            <SortTh k="name" label="User" sort={sort} desc={desc} onSort={onSort} />
+            <SortTh k="department" label="Department" className="opt" sort={sort} desc={desc} onSort={onSort} />
+            <SortTh k="laptop" label="Laptop" sort={sort} desc={desc} onSort={onSort} />
+            <SortTh k="status" label="Status" sort={sort} desc={desc} onSort={onSort} />
+            <SortTh k="admin" label="Admin time" sort={sort} desc={desc} onSort={onSort} />
+            <SortTh k="last" label="Last thing that happened" sort={sort} desc={desc} onSort={onSort} />
           </tr></thead>
           <tbody>{d.rows.map((r) => (
             <tr key={r.id}>

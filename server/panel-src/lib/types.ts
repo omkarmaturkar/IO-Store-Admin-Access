@@ -11,7 +11,11 @@ export interface Me {
   password_login?: boolean;
 }
 
-export interface MeAnswer { user: Me; csrf: string; demo?: boolean; self_approval_until?: string | null }
+export interface SafetyItem { key: string; title: string; text: string }
+export interface MeAnswer {
+  user: Me; csrf: string; demo?: boolean; self_approval_until?: string | null;
+  safety_todo?: SafetyItem[];       // rc.51: what still leaves the panel or the data unsafe (IT owners)
+}
 
 export interface Summary {
   waiting: { count: number; oldest_utc?: string | null };

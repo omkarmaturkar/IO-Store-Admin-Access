@@ -7,6 +7,7 @@ import { useAlive, useNav, usePanel } from "../lib/panel";
 import { ActButton, Area, Buttons, CopyButton, Field, PageHead, Pwd, Select, Tick, Txt } from "../lib/ui";
 import { Accounts, AdminTime, AppUpdates, MyAccount, OtherApps, RequestRules } from "./SettingsMore";
 import { Card, SaveForm, useFields } from "./settingsKit";
+import { SelfUpdateSection } from "./SelfUpdate";
 import type { PanelNetworks, Settings } from "./SettingsMore";
 
 const SETTINGS_SECTIONS: { key: string; label: string; owner?: boolean; approver?: boolean }[] = [
@@ -17,6 +18,7 @@ const SETTINGS_SECTIONS: { key: string; label: string; owner?: boolean; approver
   { key: "requests", label: "Requests", owner: true },
   { key: "otherapps", label: "Installed apps", owner: true },
   { key: "updates", label: "App updates", owner: true },
+  { key: "selfupdate", label: "IO Store updates", owner: true },
   { key: "accounts", label: "IT accounts", owner: true },
   { key: "backups", label: "Backups", owner: true },
   { key: "security", label: "Security", approver: true },
@@ -701,6 +703,7 @@ export function SettingsPage({ section }: { section: string }) {
   if (needsSettings && !s) content = <div className="empty">Loading...</div>;
   else if (cur.key === "account") content = <MyAccount />;
   else if (cur.key === "security") content = <Security s={s} owner={owner} />;
+  else if (cur.key === "selfupdate") content = <SelfUpdateSection />;
   else if (s) {
     if (cur.key === "organization") content = <Organization s={s} reload={reload} />;
     else if (cur.key === "microsoft") content = <Microsoft s={s} reload={reload} />;

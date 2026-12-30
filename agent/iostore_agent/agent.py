@@ -43,7 +43,7 @@ import threading
 import time
 from datetime import datetime, timedelta, timezone
 
-from . import VERSION, changes, laptopprefs, netcheck, sizes
+from . import VERSION, changes, laptopprefs, netcheck, selfupdate, sizes
 from .client import Client, ServerError
 from .local import AgentFiles, server_addresses, trusted_root
 from .registration import Enroller
@@ -269,6 +269,8 @@ class Agent:
         self.store_sent = None  # the IO Store apps last told to the server (heartbeat)
         self.away_until = 0.0  # while the server cannot be reached, regular reports wait until then
         self.measurer = sizes.Measurer()
+        # rc.51: IO Store updates itself from the server (signed by IT's build PC; selfupdate.py)
+        self.updater = selfupdate.SelfUpdater(files, self._post, lambda: self.client)
         self.last_diagnose = 0.0
         self.net_lock = threading.Lock()
         self.kick = threading.Event()   # wakes the live link at once (network change, "Try again" in the app)
@@ -434,6 +436,13 @@ class Agent:
                 self.state["notice"] = answer["notice"]     # kept: the app needs it when the server is away
             if self.work is not None:
                 self.work.on_heartbeat(answer)
+            try:                                      # rc.51: a newer IO Store offered (or one being installed)
+                if answer.get("self_update"):
+                    self.updater.consider(answer["self_update"])
+                else:
+                    self.updater.check_after_start()
+            except Exception:  # noqa: BLE001 - never a reason for the heartbeat to fail
+                log.exception("The IO Store update could not be looked at")
             measure = answer.get("measure")
             if isinstance(measure, list) and measure and self.work is not None:
                 # rc.47: winget apps whose download size the server wants (sizes.py); in its own thread
