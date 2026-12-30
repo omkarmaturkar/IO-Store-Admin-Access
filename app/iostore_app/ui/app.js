@@ -1972,10 +1972,10 @@
   }
 
   // asking for admin time, in three short steps: how long, why, then a last look before it goes to IT
+  // rc.53: one screen (how long, why, Ask IT): it was three steps with Next and Next
   function adminForm() {
     var choices = adminMinutes();
     var chosen = choices[choices.length - 1];
-    var step = 1;
     var chips = h("div", { class: "chips", role: "radiogroup", "aria-label": "How long" });
     choices.forEach(function (m) {
       chips.appendChild(h("button", { type: "button", class: "chip", role: "radio", "aria-checked": m === chosen ? "true" : "false",
@@ -1993,14 +1993,13 @@
       placeholder: "For example: install the printer driver for the 3rd floor printer." });
     var err = h("div", { class: "err", role: "alert" });
     var fields = itFields(err);
-    var extra = null;
     var send = h("button", { type: "button", class: "btn primary" }, "Ask IT");
-    var next1 = h("button", { type: "button", class: "btn primary" }, "Next", icon("chev"));
-    var next2 = h("button", { type: "button", class: "btn primary" }, "Next", icon("chev"));
-    var summary = h("dl", { class: "facts sumry" });
     send.addEventListener("click", function () {
       var text = reason.value.trim();
       err.textContent = "";
+      if (text.length < 5) { err.textContent = "Write what you need admin rights for, so IT can decide."; reason.focus(); return; }
+      var extra = fields.read();
+      if (!extra) return;
       busy(send, true, "Sending...");
       call("request_admin", chosen, text, extra || {}).then(function (r) {
         busy(send, false);
@@ -2033,55 +2032,16 @@
     var healthNote = S.health && S.health.admin_rule === "block" && off.length ? h("div", { class: "banner bad", style: "margin:0" }, icon("alert"),
       h("span", null, off.map(function (i) { return i.title; }).join(", ") + (off.length === 1 ? " is" : " are") +
         " off. IT's rule: admin time is not given until it is on again. See My laptop for what to do.")) : null;
-    if (blocked) { next1.disabled = true; next2.disabled = true; send.disabled = true; }
+    if (blocked) { send.disabled = true; reason.disabled = true; }
 
-    var marks = h("ol", { class: "stepper", "aria-label": "Steps" });
-    ["How long", "Why", "Check and send"].forEach(function (label, i) {
-      marks.appendChild(h("li", { "data-n": i + 1 }, h("span", { class: "num" }, String(i + 1)), h("span", { class: "lab" }, label)));
-    });
-    var pane1 = h("div", { class: "pane stack" }, healthNote, limitText,
+    var card = h("div", { class: "card pad stack" }, h("h2", { class: "sec" }, "Ask IT for admin time"), healthNote, limitText,
       h("div", { class: "field" }, h("span", { class: "lbl" }, "How long do you need admin rights?"), chips,
         h("span", { class: "hint" }, "Take the shortest time that is enough. It ends by itself.")),
-      h("div", { class: "actions", style: "margin-top:0" }, next1));
-    var pane2 = h("div", { class: "pane stack" },
       h("div", { class: "field" }, h("label", { for: "adminWhy" }, "What do you need it for?"), reason,
-        h("span", { class: "hint" }, "IT sees your name, this laptop and your reason.")),
-      fields.nodes,
-      h("div", { class: "actions", style: "margin-top:0" },
-        h("button", { type: "button", class: "btn quiet", onclick: function () { show(1); } }, icon("back"), "Back"), next2));
-    var pane3 = h("div", { class: "pane stack" },
-      h("p", { class: "note", style: "margin:0" }, "This goes to IT. You get a notification when IT decides; when it starts, it ends by itself."),
-      summary,
-      h("div", { class: "actions", style: "margin-top:0" },
-        h("button", { type: "button", class: "btn quiet", onclick: function () { show(2); } }, icon("back"), "Back"), send));
-    function show(n, quiet) {
-      step = n;
-      err.textContent = "";
-      [pane1, pane2, pane3].forEach(function (p, i) { p.hidden = i + 1 !== n; });
-      Array.prototype.forEach.call(marks.children, function (li, i) {
-        li.className = i + 1 < n ? "done" : i + 1 === n ? "now" : "";
-        if (i + 1 === n) li.setAttribute("aria-current", "step"); else li.removeAttribute("aria-current");
-      });
-      var focus = n === 1 ? chips.querySelector('[aria-pressed="true"]') : n === 2 ? reason : send;
-      if (!quiet && focus && !focus.disabled) setTimeout(function () { focus.focus(); }, 0);
-    }
-    next1.addEventListener("click", function () { show(2); });
-    next2.addEventListener("click", function () {
-      var text = reason.value.trim();
-      err.textContent = "";
-      if (text.length < 5) { err.textContent = "Write what you need admin rights for, so IT can decide."; reason.focus(); return; }
-      extra = fields.read();
-      if (!extra) return;
-      clear(summary);
-      add(summary, [h("dt", null, "Admin time"), h("dd", null, minutesText(chosen)),
-        h("dt", null, "Your reason"), h("dd", { class: "sel" }, text),
-        extra.ticket ? [h("dt", null, "Ticket"), h("dd", null, extra.ticket)] : null,
-        extra.accepted ? [h("dt", null, "IT's rules"), h("dd", null, "Accepted")] : null,
-        h("dt", null, "Laptop"), h("dd", null, (S.status && S.status.laptop) || "This laptop")]);
-      show(3);
-    });
-    var card = h("div", { class: "card pad stack" }, h("h2", { class: "sec" }, "Ask IT for admin time"), marks, pane1, pane2, pane3, err);
-    show(step, true);
+        h("span", { class: "hint" }, "IT sees your name, this laptop (" + ((S.status && S.status.laptop) || "this laptop") +
+          ") and your reason. You get a notification when IT decides.")),
+      fields.nodes, err,
+      h("div", { class: "actions", style: "margin-top:0" }, send));
     return h("div", { class: "cols" }, card, rulesCard());
   }
 

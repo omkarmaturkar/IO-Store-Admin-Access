@@ -89,10 +89,12 @@ def _admin_state(person: dict, active: dict | None, waiting: list, ended_today: 
         total = max(1.0, (end - start).total_seconds())
         left = max(0.0, (end - _utc_now()).total_seconds())
         return {"state": "active", "started_utc": active["started_utc"], "ends_utc": active["ends_utc"],
+                "session_id": active.get("id"), "device_id": active.get("device_id"),     # rc.52: End now, Change time
                 "minutes_left": int(left // 60) + (1 if left % 60 else 0), "fraction_left": round(left / total, 3),
                 "device_name": active["device_name"], "text": f"{int(left // 60) + (1 if left % 60 else 0)} min left"}
     if waiting:
-        return {"state": "waiting", "text": "Waiting for you", "count": len(waiting)}
+        return {"state": "waiting", "text": "Waiting for you", "count": len(waiting),
+                "request_id": waiting[0]["id"]}                                          # rc.52: Decide (one click)
     if ended_today:
         return {"state": "ended", "ended_utc": ended_today, "text": "Ended"}
     if not person["admin_time_allowed"]:
@@ -254,6 +256,8 @@ def person_detail(db: Database, person_id: int) -> dict | None:
         devs = [dict(d) for d in c.execute("SELECT * FROM devices WHERE person_id=? ORDER BY last_seen_utc DESC",
                                            (person_id,))]
         active = _active_sessions(c).get(person_id)
+        open_alerts = c.execute("SELECT COUNT(*) FROM alerts WHERE person_id=? AND status!='resolved'",
+                                (person_id,)).fetchone()[0]
         wait = c.execute("SELECT * FROM requests WHERE person_id=? AND status='waiting' ORDER BY created_utc",
                          (person_id,)).fetchall()
         ended = c.execute("SELECT MAX(ended_utc) FROM admin_sessions WHERE person_id=? AND ended_utc >= ?",
@@ -274,6 +278,7 @@ def person_detail(db: Database, person_id: int) -> dict | None:
         })
     return {
         "id": p["id"], "name": p["display_name"], "upn": p["upn"], "initials": initials(p["display_name"]),
+        "open_alerts": open_alerts,                         # rc.52: one click to the person's alerts
         "department": p["department"], "job_title": p.get("job_title"), "office": p.get("office"),
         "account_enabled": None if p.get("account_enabled") is None else bool(p["account_enabled"]),
         "admin_time_allowed": bool(p["admin_time_allowed"]),

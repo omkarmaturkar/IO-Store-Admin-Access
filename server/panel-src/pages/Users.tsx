@@ -5,6 +5,7 @@ import { hm, plural, when } from "../lib/format";
 import { keepAddress, useAlive, usePageRefresh, usePanel } from "../lib/panel";
 import type { AdminState, Paged } from "../lib/types";
 import { Icon } from "../lib/icons";
+import { AdminTimeActions, EndAllAdminTime, useGiveAdminTime } from "../lib/admintime";
 import { AdminCell, ChipGroup, DeviceLink, Pager, SearchBox, SortTh, StatusDot } from "../lib/ui";
 
 interface PersonRow {
@@ -17,7 +18,8 @@ interface PeopleAnswer extends Paged<PersonRow> {
 }
 
 export function UsersPage({ params }: { params: Record<string, string> }) {
-  const { refreshSummary, markNav } = usePanel();
+  const { me, refreshSummary, markNav } = usePanel();
+  const give = useGiveAdminTime();
   const alive = useAlive();
   const [filter, setFilter] = useState(params.filter || "all");
   const [q, setQ] = useState(params.q || "");
@@ -65,6 +67,9 @@ export function UsersPage({ params }: { params: Record<string, string> }) {
         <div className="headright">
           <SearchBox id="q" label="Search users or laptops" placeholder="Search name, email or laptop" value={q}
             onInput={(v) => { setQ(v); setOffset(0); }} />
+          {filter === "admin_now" && me.role === "owner" ? <button type="button" className="btn"
+            onClick={() => give({ onDone: () => { loadAll(true).catch(failed); } })}>Give admin time</button> : null}
+          {filter === "admin_now" && counts ? <EndAllAdminTime count={counts.admin_now} onDone={() => { loadAll(true).catch(failed); }} /> : null}
           <a className="btn" download="" href={"/api/admin/people.csv?" + listQuery()}
             title="Everyone in this list (filter, search and sort as shown) as a CSV file for Excel">
             <Icon name="download" />Download list</a></div></div>
@@ -83,7 +88,7 @@ export function UsersPage({ params }: { params: Record<string, string> }) {
           : d.counts.all ? "Nobody in this list right now"
           : "No users yet. Users appear when the agent is installed on their laptop, or when Intune is connected in Settings."}</div>
       ) : (
-        <table className="t">
+        <table className="t stackphone">
           <thead><tr>
             <SortTh k="name" label="User" sort={sort} desc={desc} onSort={onSort} />
             <SortTh k="department" label="Department" className="opt" sort={sort} desc={desc} onSort={onSort} />
@@ -103,7 +108,11 @@ export function UsersPage({ params }: { params: Record<string, string> }) {
                   {r.devices.length > 1 ? <span className="small">{"+" + plural(r.devices.length - 1, "more laptop")}</span> : null}</div>
               ) : <span className="muted">No laptop yet</span>}</td>
               <td>{r.has_agent ? <StatusDot online={r.online} offlineText={r.offline_text} /> : <span className="dot off">{r.offline_text}</span>}</td>
-              <td><AdminCell a={r.admin} /></td>
+              <td className="admcol"><AdminCell a={r.admin} />
+                {r.admin && r.admin.state === "active" && r.admin.session_id ? <AdminTimeActions small sessionId={r.admin.session_id}
+                  who={r.name + (r.admin.device_name ? " on " + r.admin.device_name : "")} onDone={() => { loadAll(true).catch(failed); }} /> : null}
+                {r.admin && r.admin.state === "waiting" && r.admin.request_id ? <a className="btn small" style={{ marginTop: "6px" }}
+                  href={"#/approvals?r=" + r.admin.request_id}>Decide</a> : null}</td>
               <td>{r.last ? (
                 <div className={"lastcell" + (r.last.severity === "alert" ? " alert" : "")}><span>{r.last.summary}</span>
                   <span className="small">{when(r.last.ts_utc)}</span></div>

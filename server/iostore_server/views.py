@@ -368,6 +368,9 @@ def device_detail(db: Database, device_id: int) -> dict | None:
         "store_tester": bool(d.get("store_tester")),
     })
     row["not_reporting"] = _not_reporting(row, row["intune"])
+    with db.conn() as c:                     # rc.52: the laptop's open alerts, one click from its page
+        row["open_alerts"] = c.execute("SELECT COUNT(*) FROM alerts WHERE device_id=? AND status!='resolved'",
+                                       (device_id,)).fetchone()[0]
     return row
 
 
@@ -385,11 +388,12 @@ def check_not_reporting(db: Database) -> int:
             continue                                   # already told for this silence (open or resolved by IT)
         nr = r["not_reporting"]
         audit.record(db, "LAPTOP_NOT_REPORTING",
-                     f"IO Store on {r['name']} has not reported for {nr['days']} days, but Intune saw the laptop in the "
-                     "last day: IO Store may be stopped, removed or broken, or the laptop is away from the office "
-                     "network and the VPN", severity="alert", actor="system", device_id=r["id"],
-                     person_id=(r.get("person") or {}).get("id"),
-                     details={"since_utc": nr["since_utc"], "intune_utc": nr["intune_utc"]})
+                     f"IO Store on {r['name']} has not reported for {nr['days']} days (Intune saw the laptop in the last day)",
+                     severity="alert", actor="system", device_id=r["id"], person_id=(r.get("person") or {}).get("id"),
+                     # rc.53: the title stays short (lists, Teams); what to check is in the details
+                     details={"since_utc": nr["since_utc"], "intune_utc": nr["intune_utc"],
+                              "what_to_check": "IO Store may be stopped, removed or broken, or the laptop is away from the office "
+                                       "network and the VPN. Open the laptop's page, then Check the agent."})
         made += 1
     return made
 

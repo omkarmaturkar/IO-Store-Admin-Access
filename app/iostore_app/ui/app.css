@@ -419,15 +419,6 @@ dl.facts dt{color:var(--ink3)}
 dl.facts dd{margin:0;color:var(--ink);overflow-wrap:anywhere}
 
 /* admin time in three steps */
-.stepper{display:flex;gap:8px;list-style:none;margin:0;padding:0}
-.stepper li{flex:1;min-width:0;display:flex;align-items:center;gap:8px;padding:8px 10px;border-radius:12px;font-size:13px;color:var(--ink3);background:var(--hover)}
-.stepper .lab{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.stepper .num{width:22px;height:22px;flex:none;border-radius:11px;display:grid;place-items:center;font-size:12px;font-weight:700;box-shadow:inset 0 0 0 1.5px var(--line2)}
-.stepper li.now{color:var(--ink);font-weight:600;background:var(--as)}
-.stepper li.now .num{color:var(--ona);background:linear-gradient(180deg,var(--a1),var(--a2));box-shadow:none}
-.stepper li.done{color:var(--ink2)}
-.stepper li.done .num{color:var(--good);background:var(--goods);box-shadow:none}
-dl.sumry{margin:0;padding:14px 16px;border-radius:14px;background:var(--hover);box-shadow:inset 0 0 0 1px var(--line)}
 
 /* My requests: tabs, and the steps of each request */
 .tabs{display:inline-flex;gap:4px;padding:4px;margin-bottom:14px;border-radius:16px;background:var(--field);box-shadow:inset 0 0 0 1px var(--line)}
@@ -508,7 +499,7 @@ dl.sumry{margin:0;padding:14px 16px;border-radius:14px;background:var(--hover);b
 /* small windows: the menu becomes a rail of icons */
 @media (max-width:900px){
  .side{width:76px;padding:16px 8px}
- .brand .name,.nv .t,.mode button .t,.gsearch kbd,.stepper .lab{display:none}
+ .brand .name,.nv .t,.mode button .t,.gsearch kbd{display:none}
  .brand{padding:2px 4px 14px;justify-content:center}
  .nv{justify-content:center;padding:0}
  .nv .pill{position:absolute;top:2px;right:2px;min-width:18px;line-height:16px;padding:0 4px}

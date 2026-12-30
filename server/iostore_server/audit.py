@@ -91,6 +91,7 @@ TYPE_TEXT = {
     "LAPTOP_AGENT_BACK": "IO Store installed again on a laptop",
     "LAPTOP_REMOVED_IN_ADMIN_TIME": "IO Store removed during admin time",
     "LAPTOP_BROUGHT_BACK": "Laptop brought back",
+    "STORE_INSTALL_BY_IT": "App installed by IT",
     "IT_SELF_UPDATE_RELEASED": "IO Store update released",
     "IT_SELF_UPDATE_RING": "IO Store update given to more laptops",
     "IT_SELF_UPDATE_RETRY": "IO Store update tried again",

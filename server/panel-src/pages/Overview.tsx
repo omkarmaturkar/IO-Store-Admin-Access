@@ -11,6 +11,7 @@ import { RequestWhat } from "../lib/requests";
 import type { RequestRow } from "../lib/requests";
 import type { EventRow, Summary } from "../lib/types";
 import { LaptopTag, StatCards } from "../lib/ui";
+import { AdminTimeActions } from "../lib/admintime";
 
 const FEED_MIN = 5;          // events always shown beside the other cards
 const FEED_ONE_COLUMN = 10;  // events shown when the page is one column (a narrow window)
@@ -31,7 +32,7 @@ interface OverviewData {
   waiting_join?: number;
 }
 interface AlertBrief { title: string; device_name?: string | null; person_name?: string | null; last_utc: string }
-interface Running { person?: { id?: number; name?: string } | null; device?: { id: number; name: string } | null; minutes_left: number }
+interface Running { id?: number; person?: { id?: number; name?: string } | null; device?: { id: number; name: string } | null; minutes_left: number }
 interface Needs { waiting: RequestRow[]; running: Running[]; alerts: AlertBrief[]; alertCount: number }
 
 function whenMid(utc: string | null | undefined): string { return when(utc).replace(/^Yesterday/, "yesterday"); }
@@ -179,6 +180,7 @@ export function OverviewPage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
   usePageRefresh(() => load(true));
+  const reloadNow = () => { load(true).catch(failed); };
 
   // The newest events fill the left column down to where the right column ends, so neither side leaves an empty area
   useLayoutEffect(() => {
@@ -263,10 +265,12 @@ export function OverviewPage() {
           {!running.length ? <p className="sub">Nobody has admin time right now.</p> : (
             <div className="countlist">
               {running.map((x, i) => (
-                <div key={i} className="countrow"><span className="rowtext">
+                <div key={i} className="countrow admrow"><span className="rowtext">
                   {x.person && x.person.id ? <a href={"#/person/" + x.person.id}>{x.person.name}</a> : ""}
                   {x.device ? <>{" on "}<a href={"#/device/" + x.device.id}>{x.device.name}</a></> : null}</span>
-                  <span className="nw"><b>{minText(x.minutes_left) + " left"}</b></span></div>
+                  <span className="nw"><b>{minText(x.minutes_left) + " left"}</b>
+                    {x.id ? <AdminTimeActions small sessionId={x.id} who={((x.person && x.person.name) || "this person") +
+                      (x.device ? " on " + x.device.name : "")} onDone={() => { reloadNow(); }} /> : null}</span></div>
               ))}
             </div>
           )}

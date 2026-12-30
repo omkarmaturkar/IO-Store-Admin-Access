@@ -5,6 +5,7 @@ import { hm, plural, when } from "../lib/format";
 import { keepAddress, useAlive, useNav, usePageRefresh, usePanel } from "../lib/panel";
 import type { IntuneInfo, Paged } from "../lib/types";
 import { Icon } from "../lib/icons";
+import { useInstallApp } from "../lib/admintime";
 import { ActButton, ChipGroup, ComplianceCell, DeviceLink, Pager, SearchBox, SortTh, StatusDot } from "../lib/ui";
 
 interface DeviceRow {
@@ -115,9 +116,13 @@ function BulkBar({ ids, rows, role, done }: { ids: number[]; rows: DeviceRow[]; 
   });
   const owner = role === "owner";
   const removed = rows.filter((r) => ids.includes(r.id) && r.status !== "active").length;
+  const installApp = useInstallApp();
+  const liveIds = ids.filter((i) => rows.some((r) => r.id === i && r.status === "active"));
   return (
     <div className="bulkbar card" role="region" aria-label="Ticked laptops">
       <b style={{ fontWeight: 500 }}>{plural(ids.length, "laptop") + " ticked"}</b>
+      <button type="button" className="btn small primary" disabled={!liveIds.length}
+        onClick={() => installApp({ deviceIds: liveIds, names: names(liveIds), onDone: done })}>Install an app</button>
       <ActButton className="btn small" label="Check the agent" disabled={removed === ids.length}
         run={() => go("check", "Asked to check")} />
       <ActButton className="btn small" label="Update their apps" disabled={removed === ids.length}

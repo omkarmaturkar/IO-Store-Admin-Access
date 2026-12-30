@@ -4,9 +4,9 @@
 import { useEffect, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import { api, toast } from "../lib/api";
-import { useGiveAdminTime } from "../lib/admintime";
+import { AdminTimeActions, useGiveAdminTime, useInstallApp } from "../lib/admintime";
 import { usePanel } from "../lib/panel";
-import { initialsOf, minutesAgo, secText, when } from "../lib/format";
+import { hm, initialsOf, minutesAgo, secText, when } from "../lib/format";
 import { Icon } from "../lib/icons";
 import type { DrawerKind } from "../lib/panel";
 import type { Health, IntuneInfo } from "../lib/types";
@@ -16,17 +16,20 @@ interface Who { display_name?: string; name?: string; account?: string; upn?: st
 interface DeviceDrawerData {
   id: number; name: string; model?: string | null; online?: boolean; offline_text?: string | null;
   signed_in?: Who | null; person?: (Who & { id?: number }) | null;
-  admin_session?: { ends_utc: string } | null; problems?: string[];
+  admin_session?: { id: number; ends_utc: string } | null; problems?: string[];
   health?: Health | null; intune?: IntuneInfo | null;
   os_version?: string | null; agent_version?: string | null; serial?: string | null;
   status?: string; removed_text?: string | null; removed_utc?: string | null; can_bring_back?: boolean;
   still_trying_utc?: string | null; old_problems?: string[]; fresh?: boolean; last_seen_utc?: string | null;
   not_reporting?: { since_utc: string; intune_utc: string } | null;
   other_updates?: { rows?: { busy?: string | null; held?: boolean }[] };
+  open_alerts?: number;
 }
 interface PersonDrawerData {
   id: number; name: string; upn?: string; job_title?: string | null; department?: string | null;
-  admin?: { state: string; text?: string } | null; account_enabled?: boolean | null;
+  admin?: { state: string; text?: string; session_id?: number | null; device_name?: string | null; request_id?: number | null;
+    ends_utc?: string | null } | null;
+  account_enabled?: boolean | null;
   admin_time_allowed?: boolean; admin_today?: { used: number; limit: number } | null;
   waiting?: { id: number; text: string; created_utc: string }[];
   devices?: { id: number; name: string; model?: string | null; online?: boolean; offline_text?: string | null }[];
@@ -59,6 +62,7 @@ function DrawerHead({ title, sub, href, linkText, onClose }: {
 function DeviceActions({ d, reload }: { d: DeviceDrawerData; reload(): void }) {
   const { me } = usePanel();
   const give = useGiveAdminTime();
+  const installApp = useInstallApp();
   const live = d.status === "active";
   const mayAct = live && (me.role === "owner" || me.role === "approver");
   const owner = me.role === "owner";
@@ -66,6 +70,8 @@ function DeviceActions({ d, reload }: { d: DeviceDrawerData; reload(): void }) {
   const free = ((d.other_updates || {}).rows || []).filter((r) => !r.busy && !r.held).length;
   return (
     <div className="dacts" role="group" aria-label="Actions">
+      {mayAct ? <button type="button" className="btn small primary" onClick={() => installApp({ deviceIds: [d.id], names: [d.name], onDone: reload })}>
+        Install an app</button> : null}
       {mayAct ? <ActButton className="btn small" label="Check the agent" title="The agent answers with its version, account and winget"
         run={() => api("POST", "/api/admin/devices/" + d.id + "/check", {}).then(() =>
           toast("Asked. The answer appears in this laptop's activity within a minute when it is online."))} /> : null}
@@ -75,6 +81,7 @@ function DeviceActions({ d, reload }: { d: DeviceDrawerData; reload(): void }) {
           .then(() => { toast("Updates started on " + d.name); reload(); })} /> : null}
       {live && owner && !d.admin_session && si && si.upn ? <button type="button" className="btn small"
         onClick={() => give({ deviceId: d.id, onDone: reload })}>Give admin time</button> : null}
+      {d.open_alerts ? <a className="btn small" href={"#/alerts?device=" + d.id}>{"Alerts (" + d.open_alerts + ")"}</a> : null}
       <a className="btn small" href={"/api/admin/events.csv?device=" + d.id} download="">Download log</a>
       {live && owner ? <ActButton className="btn small danger" label="Remove this laptop"
         confirm={"Remove " + d.name + "? Its agent stops reporting (Bring back undoes it). History is kept."}
@@ -100,6 +107,7 @@ function DeviceDrawer({ d, onClose, reload }: { d: DeviceDrawerData; onClose(): 
           : <StatusDot online={d.online} offlineText={d.offline_text || "Offline"} />}
         {!live && d.still_trying_utc ? <span className="dot warn">{"Still tries to report (" + when(d.still_trying_utc) + ")"}</span> : null}
         {d.admin_session ? <span className="dot warn">{"Admin time on, until " + when(d.admin_session.ends_utc)}</span> : null}
+        {d.admin_session ? <AdminTimeActions small sessionId={d.admin_session.id} who={d.name} onDone={reload} /> : null}
         {(d.problems || []).map((pr, i) => <span key={i} className="dot bad">{pr}</span>)}
         {(d.old_problems || []).length ? <span className="dot off" title="From the last report: it may be fixed since">
           {(d.old_problems || []).join(", ") + " (at the last report)"}</span> : null}
@@ -170,7 +178,9 @@ function AppHistory({ d, onClose }: { d: HistoryData; onClose(): void }) {
   );
 }
 
-function PersonDrawer({ p, onClose }: { p: PersonDrawerData; onClose(): void }) {
+function PersonDrawer({ p, onClose, reload }: { p: PersonDrawerData; onClose(): void; reload(): void }) {
+  const { me } = usePanel();
+  const give = useGiveAdminTime();
   const t = p.admin_today;
   const laps = p.devices || [];
   return (
@@ -179,8 +189,19 @@ function PersonDrawer({ p, onClose }: { p: PersonDrawerData; onClose(): void }) 
         href={"#/person/" + p.id} linkText="Open the person page" onClose={onClose} />
       <div className="dstate">
         {p.admin ? <span className={"dot" + (p.admin.state === "active" ? " warn" : p.admin.state === "waiting" ? " warn" : " off")}>
-          {p.admin.text || ""}</span> : null}
+          {p.admin.state === "active" ? "Admin time on" + (p.admin.device_name ? " " + p.admin.device_name : "") + ", " + (p.admin.text || "") +
+            (p.admin.ends_utc ? ", until " + hm(new Date(p.admin.ends_utc)) : "")
+            : p.admin.state === "waiting" ? "Asked for admin time: waiting for you" : "Admin time: " + (p.admin.text || "").toLowerCase()}</span> : null}
         {p.account_enabled === false ? <span className="dot bad">Account turned off in Microsoft 365</span> : null}
+      </div>
+      <div className="dacts" role="group" aria-label="Actions">
+        {p.admin && p.admin.state === "active" && p.admin.session_id ? <AdminTimeActions small sessionId={p.admin.session_id}
+          who={p.name + (p.admin.device_name ? " on " + p.admin.device_name : "")} onDone={reload} /> : null}
+        {p.admin && p.admin.state === "waiting" && p.admin.request_id ? <a className="btn small primary"
+          href={"#/approvals?r=" + p.admin.request_id} onClick={onClose}>Decide</a> : null}
+        {(!p.admin || p.admin.state !== "active") && me.role === "owner" ? <button type="button" className="btn small"
+          onClick={() => give({ personId: p.id, onDone: reload })}>Give admin time</button> : null}
+        <a className="btn small" href={"/api/admin/people/" + p.id + "/events.csv"} download="">Download log</a>
       </div>
       <div className="dsec"><h3>Admin time</h3>
         <div className="facts two">
@@ -240,7 +261,7 @@ export function Drawer({ kind, id, onClose }: { kind: DrawerKind; id: number; on
   else if (data) {
     if (kind === "device") body = <DeviceDrawer d={data as DeviceDrawerData} onClose={onClose} reload={reload} />;
     else if (kind === "apphistory") body = <AppHistory d={data as HistoryData} onClose={onClose} />;
-    else body = <PersonDrawer p={data as PersonDrawerData} onClose={onClose} />;
+    else body = <PersonDrawer p={data as PersonDrawerData} onClose={onClose} reload={reload} />;
   }
   return (
     <div className="drawerwrap">

@@ -54,6 +54,10 @@ export interface EventsAnswer { events?: EventRow[]; hidden_count?: number }
 export interface AdminState {
   state: "active" | "waiting" | "ended" | string;
   text?: string;
+  session_id?: number | null;       // rc.52: End now and Change time where admin time is shown
+  device_name?: string | null;
+  ends_utc?: string | null;
+  request_id?: number | null;       // rc.52: Decide, one click to the request
   fraction_left?: number;
   count?: number;
   ended_utc?: string | null;

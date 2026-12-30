@@ -349,7 +349,8 @@ export function App() {
       }, () => { liveTimer = window.setTimeout(liveLoop, 10000); });
     }
     const onVisible = () => { if (!document.hidden) { liveRefresh(); checkVersion(); } };
-    const onHash = () => rerender();
+    // rc.53: a new address (a link, the browser's Back) closes an open window and the shortcut list too
+    const onHash = () => { setModal(null); setKeysOpen(false); rerender(); };
     api<{ version?: string }>("GET", "/api/health", undefined, true).then((r) => { loadedVersion.current = r.version || ""; })
       .catch(() => undefined);
     api<MeAnswer>("GET", "/api/auth/me").then((d) => {
@@ -358,8 +359,13 @@ export function App() {
       setSelfUntil(d.self_approval_until || "");
       setSafety(d.safety_todo || []);
       if (!location.hash) history.replaceState(null, "", "#/overview");
-      setRoute(parseHash());
+      const first = parseHash();
+      setRoute(first);
       setMe(d.user);
+      // rc.53: the counts in the menu and the top bar also when a page is opened straight from a link (Teams, an
+      // email) or reloaded; the Overview and Users load them with their own data
+      const firstName = first.parts[0] || "overview";
+      if (firstName !== "users" && firstName !== "people" && firstName !== "overview") refreshSummary(true).catch(() => undefined);
       window.addEventListener("hashchange", onHash);
       // refresh what is on screen every 30 seconds; this does not count as activity,
       // so the idle sign-out still happens after 30 minutes of nobody using the page

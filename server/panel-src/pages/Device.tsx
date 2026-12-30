@@ -3,7 +3,7 @@
 // and Activity. And a laptop known only from Intune.
 import { useEffect, useRef, useState } from "react";
 import { api, failed, toast } from "../lib/api";
-import { useGiveAdminTime } from "../lib/admintime";
+import { AdminTimeActions, useGiveAdminTime, useInstallApp } from "../lib/admintime";
 import { AppIcon, AppIconOrSet, plainName } from "../lib/apps";
 import { Timeline } from "../lib/events";
 import type { TimelineCtl } from "../lib/events";
@@ -25,13 +25,13 @@ interface OtherRow {
 }
 interface DeviceData {
   id: number; name: string; status: string; model?: string | null; online?: boolean; offline_text?: string | null;
-  removed_utc?: string | null; removed_text?: string | null;
+  removed_utc?: string | null; removed_text?: string | null; open_alerts?: number;
   old_problems?: string[]; fresh?: boolean; still_trying_utc?: string | null; can_bring_back?: boolean;
   not_reporting?: { since_utc: string; intune_utc: string; days: number } | null;
   last_seen_utc?: string | null; registered_utc?: string | null; last_ip?: string | null; apps_count: number;
   person?: { id: number; name: string } | null;
   signed_in?: { account?: string; upn?: string } | null;
-  admin_session?: { ends_utc: string } | null;
+  admin_session?: { id: number; ends_utc: string } | null;
   store_tester?: boolean;
   health?: Health | null; intune?: IntuneInfo | null;
   os_version?: string | null; windows?: string | null; agent_version?: string | null; serial?: string | null;
@@ -106,6 +106,7 @@ export function DevicePage({ did, tab: askedTab }: { did: number; tab?: string }
   const { me, refreshSummary, rerender } = usePanel();
   const alive = useAlive();
   const give = useGiveAdminTime();
+  const installApp = useInstallApp();
   const [d, setD] = useState<DeviceData | null>(null);
   const [error, setError] = useState("");
   const [category, setCategory] = useState("all");
@@ -181,9 +182,12 @@ export function DevicePage({ did, tab: askedTab }: { did: number; tab?: string }
               <button type="button" className="btn" title={"Admin rights for " + (si.account || "the person signed in") + ", without a request"}
                 onClick={() => give({ deviceId: d.id, onDone: reload })}>Give admin time</button>
             ) : null}
+            {mayAct ? <button type="button" className="btn primary" title="Install an IO Store app on this laptop, as SYSTEM, without the person asking"
+              onClick={() => installApp({ deviceIds: [d.id], names: [d.name], onDone: reload })}>Install an app</button> : null}
             {mayAct ? <ActButton className="btn" label="Check the agent" title="Ask the agent to answer with its version, account and winget"
               run={() => api("POST", "/api/admin/devices/" + d.id + "/check", {}).then(() =>
                 toast("Asked. The answer appears in this laptop's activity within a minute when it is online."))} /> : null}
+            {d.open_alerts ? <a className="btn" href={"#/alerts?device=" + d.id}>{"Alerts (" + d.open_alerts + ")"}</a> : null}
             <a className="btn" href={"/api/admin/events.csv?device=" + d.id} download=""><Icon name="download" />Download log (CSV)</a>
             {me.role === "owner" && d.status === "active" ? <ActButton className="btn danger" label="Remove this laptop"
               confirm={"Remove " + d.name + "? Its agent stops reporting (Bring back undoes it). Use this when a laptop is replaced or the agent must register again. History is kept."}
@@ -204,8 +208,8 @@ export function DevicePage({ did, tab: askedTab }: { did: number; tab?: string }
             "broken, or the laptop is away from the office network and the VPN. What this page shows is from its last report."}</div>
         ) : null}
         {d.admin_session ? (
-          <div className="pass adminpass"><b style={{ fontWeight: 600 }}>Admin time on</b>{" until " + when(d.admin_session.ends_utc) + ". "}
-            <a href="#/approvals">Change the time or end it</a></div>
+          <div className="pass adminpass"><span><b style={{ fontWeight: 600 }}>Admin time on</b>{" until " + when(d.admin_session.ends_utc)}</span>
+            <AdminTimeActions small sessionId={d.admin_session.id} who={(si && si.account) || d.name} onDone={reload} /></div>
         ) : null}
       </div>
       <Tabs label="Laptop" idBase="dev" items={tabs} selected={tab} onPick={pickTab} />

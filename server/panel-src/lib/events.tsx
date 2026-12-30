@@ -32,6 +32,7 @@ export function eventDetail(ev: EventRow): string {
   if (ev.category === "it" && ev.actor && ev.actor !== "system") parts.push("By " + ev.actor);
   if (ev.type === "CHANGE_TASK" && typeof d.runs === "string" && d.runs) parts.push("Runs: " + d.runs);
   if (d.self_test === true) parts.push("Expected result of a self-test: not counted as an alert and not sent to Teams");
+  if (typeof d.what_to_check === "string" && d.what_to_check) parts.push(d.what_to_check);   // rc.53: IO Store not reporting
   return parts.join(". ");
 }
 

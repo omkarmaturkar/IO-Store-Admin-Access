@@ -86,9 +86,10 @@ def fake(args) -> int:
           "app with a sort",
           "function drawNow(" in js and "Popular at Info Origin" in js and "New in the IO Store" in js
           and '["popular", "Most popular"]' in js and "function storeSignature(" in js)
-    check("App: admin time is asked in three steps (how long, why, check and send) and still sends the same request",
-          'class: "stepper"' in js and '"How long", "Why", "Check and send"' in js
-          and 'call("request_admin", chosen, text, extra || {})' in js)
+    check("App: admin time is asked on one screen (how long, why, Ask IT; rc.53, it was three steps) and still sends "
+          "the same request",
+          'class: "stepper"' not in js and '"Check and send"' not in js and '"How long do you need admin rights?"' in js
+          and '"What do you need it for?"' in js and 'call("request_admin", chosen, text, extra || {})' in js)
     check("App: My requests has two tabs and every request shows its steps (asked, IT decided, installed)",
           "function requestSteps(" in js and '"Waiting and in progress"' in js and 'role: "tablist"' in js)
     check("App: text from the server is never shown as HTML (one innerHTML, for the built-in icons only)",

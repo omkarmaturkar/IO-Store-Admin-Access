@@ -1346,6 +1346,63 @@ def _machine_entry(c, device_id: int, key: str):
                      (device_id, key)).fetchone()
 
 
+def install_by_it(db: Database, device_id, app_id, actor: str) -> dict:
+    """rc.52: IT installs an IO Store app on a laptop without the person asking (the laptop page, the quick view,
+    ticked laptops). As SYSTEM like every IO Store install; kept as an approved request, so the person's history,
+    the app's history and the activity log show it. An app installed only for one person goes to the person signed
+    in now (none signed in: refused)."""
+    did = device_id if isinstance(device_id, int) and not isinstance(device_id, bool) else 0
+    aid = app_id if isinstance(app_id, int) and not isinstance(app_id, bool) else 0
+    now = now_utc()
+    with db.tx() as c:
+        dev = c.execute("SELECT * FROM devices WHERE id=? AND status='active'", (did,)).fetchone()
+        if dev is None:
+            raise RequestError("This laptop does not exist or was removed.", 404)
+        app = c.execute("SELECT * FROM store_apps WHERE id=? AND active=1", (aid,)).fetchone()
+        if app is None or not store.visible_to(app, bool(dev["store_tester"])):
+            raise RequestError("This app is not in the IO Store (or it is still being tested and this is not a "
+                               "test laptop).", 404)
+        if installed_here(c, did, aid):
+            raise RequestError(f"{app['name']} is already on {dev['name']}.", 409)
+        if c.execute("SELECT 1 FROM requests WHERE kind='app' AND device_id=? AND store_app_id=? AND status IN "
+                     "('waiting','approved')", (did, aid)).fetchone():
+            raise RequestError(f"{app['name']} is already being installed on {dev['name']} (or waits for approval: "
+                               "Approvals).", 409)
+        full, used, bought = store.licences_full(c, aid)
+        if bought is not None:            # installs on their way count too (ticked laptops: never more than bought)
+            used += c.execute("SELECT COUNT(*) FROM requests WHERE kind='app' AND store_app_id=? AND status='approved'",
+                              (aid,)).fetchone()[0]
+            full = used >= bought
+        if full:
+            raise RequestError(f"All {bought} licences of {app['name']} are in use ({used} laptops, with the installs "
+                               "on their way). Raise the number in the IO Store (the app's page) first.", 409)
+        try:
+            health = json.loads(dev["health_json"] or "{}")
+        except ValueError:
+            health = {}
+        signed = health.get("signed_in") if isinstance(health.get("signed_in"), dict) else {}
+        sid, account = str(signed.get("sid") or ""), str(signed.get("account") or "")
+        if app["scope"] == "user" and not sid:
+            raise RequestError(f"{app['name']} installs only for the person signed in, and nobody is signed in on "
+                               f"{dev['name']} now. Try again when they are.", 409)
+        pid = dev["person_id"]
+        rid = int(c.execute(
+            "INSERT INTO requests(kind, person_id, device_id, store_app_id, app_name, reason, status, created_utc, "
+            "decided_utc, decided_by, user_sid, user_account) VALUES('app',?,?,?,?,?, 'approved', ?,?,?,?,?)",
+            (pid, did, aid, app["name"], f"Installed by IT ({actor})", now, now, actor, sid, account)).lastrowid)
+    full_app = store.get_app(db, aid)
+    with db.tx() as c:
+        jid = _new_job(c, did, "install", store.job_payload(full_app, sid or None), actor, request_id=rid)
+        c.execute("UPDATE requests SET job_id=? WHERE id=?", (jid, rid))
+        pname = (c.execute("SELECT display_name FROM people WHERE id=?", (pid,)).fetchone() or [None])[0] if pid else None
+    audit.record(db, "STORE_INSTALL_BY_IT", f"{actor} installs {app['name']} on {dev['name']}"
+                 + (f" for {pname}" if pname else ""), actor=actor, device_id=did, person_id=pid,
+                 details={"request_id": rid, "job_id": jid, "app_id": aid, "app": app["name"]})
+    from . import live
+    live.LIVE.device(did)               # the laptop fetches it at once
+    return {"ok": True, "job_id": jid, "request_id": rid}
+
+
 def uninstall_by_it(db: Database, device_id: int, app_id, actor: str) -> dict:
     """IT uninstalls an IO Store app from a laptop (panel, laptop page)."""
     app = store.get_app(db, app_id) if _int(app_id) else None

@@ -525,7 +525,12 @@ export function StoreForm({ app, suggestName, data, onClose, onSaved, request }:
       <Buttons>
         <button type="submit" className="btn primary" disabled={saving}>{a.id ? "Save changes" : "Add for testing"}</button>
         <button type="button" className="btn quiet" onClick={onClose}>Cancel</button>
-        {a.id && a.active ? <ActButton className="btn danger" style={{ marginLeft: "auto" }} label="Take it out of the IO Store"
+        {a.id && a.active && a.stage === "live" ? <ActButton className="btn" style={{ marginLeft: "auto" }} label="Back to testing"
+          confirm={"Take " + a.name + " back to testing? Only test laptops see it until you publish it again. Apps already installed stay."}
+          run={() => api("POST", "/api/admin/store/apps/" + a.id + "/stage", { stage: "testing" }).then(() => {
+            toast(a.name + " is back in testing"); onClose(); onSaved();
+          })} /> : null}
+        {a.id && a.active ? <ActButton className="btn danger" style={a.stage === "live" ? undefined : { marginLeft: "auto" }} label="Take it out of the IO Store"
           confirm={"Take " + a.name + " out of the IO Store? People can no longer ask for it. Apps already installed stay."}
           run={() => api("POST", "/api/admin/store/apps/" + a.id, { active: false }).then(() => {
             toast(a.name + " taken out of the store"); onClose(); onSaved();

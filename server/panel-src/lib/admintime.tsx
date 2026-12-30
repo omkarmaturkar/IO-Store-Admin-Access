@@ -117,3 +117,149 @@ function GiveAdminTime({ d, opts, onClose }: {
     </Modal>
   );
 }
+
+// ---------------------------------------------------------------- rc.52: admin time is ended or changed where it is shown
+/** End now and Change time, next to every place that shows running admin time (the person, the laptop, the quick
+ * views, Users, the Overview). sessionId: the running admin time. */
+export function AdminTimeActions({ sessionId, who, onDone, small }: {
+  sessionId: number; who: string; onDone?: () => void; small?: boolean;
+}) {
+  const { me, showModal } = usePanel();
+  const [busy, setBusy] = useState(false);
+  if (me.role !== "owner" && me.role !== "approver") return null;
+  const cls = small ? "btn small" : "btn";
+  return (
+    <span className="admacts">
+      <button type="button" className={cls} disabled={busy} onClick={() => {
+        api<{ rows?: { id: number; minutes_left?: number }[]; left_choices?: number[]; rules?: { max?: number } }>(
+          "GET", "/api/admin/admin-time").then((d) => {
+          const row = (d.rows || []).find((x) => x.id === sessionId);
+          if (!row) { toast("This admin time has already ended."); if (onDone) onDone(); return; }
+          showModal(<ChangeAdminTime sessionId={sessionId} who={who} left={row.minutes_left || 0}
+            choices={d.left_choices || [5, 10, 15, 30]} max={(d.rules && d.rules.max) || 60}
+            onClose={() => showModal(null)} onDone={onDone} />);
+        }).catch(failed);
+      }}>Change time</button>
+      <button type="button" className={cls + " danger"} disabled={busy} onClick={() => {
+        if (!window.confirm("End admin time for " + who + " now?")) return;
+        setBusy(true);
+        api("POST", "/api/admin/admin-time/" + sessionId + "/end", {}).then(() => {
+          toast("Ending. The laptop does it within a minute when it is online.");
+          if (onDone) onDone();
+        }).catch(failed).then(() => setBusy(false));
+      }}>End now</button>
+    </span>
+  );
+}
+
+function ChangeAdminTime({ sessionId, who, left, choices, max, onClose, onDone }: {
+  sessionId: number; who: string; left: number; choices: number[]; max: number; onClose(): void; onDone?: () => void;
+}) {
+  const [mins, setMins] = useState(String(left || ""));
+  const [isBusy, setBusy] = useState(false);
+  return (
+    <Modal labelledBy="chgTitle" onClose={onClose}>
+      <h2 id="chgTitle">Change admin time</h2>
+      <p className="small">{"For " + who + ". Now " + minText(left) + " left. Type how much is left from now: more, or less (up to " + minText(max) + ")."}</p>
+      <MinutesBox value={mins} onChange={setMins} max={max} suggestions={choices} label="Minutes left from now" focus />
+      <div className="btnrow end">
+        <button type="button" className="btn quiet" onClick={onClose}>Cancel</button>
+        <button type="button" className="btn primary" disabled={isBusy} onClick={() => {
+          const m = readMinutes(mins, max);
+          if (m === null) return;
+          setBusy(true);
+          api("POST", "/api/admin/admin-time/" + sessionId + "/change", { minutes_left: m }).then(() => {
+            toast("Admin time changed: " + minText(m) + " left.");
+            onClose();
+            if (onDone) onDone();
+          }).catch(failed).then(() => setBusy(false));
+        }}>Set</button>
+      </div>
+    </Modal>
+  );
+}
+
+/** End all admin time on every laptop (Users, Admin time now) */
+export function EndAllAdminTime({ count, onDone }: { count: number; onDone?: () => void }) {
+  const { me } = usePanel();
+  const [busy, setBusy] = useState(false);
+  if ((me.role !== "owner" && me.role !== "approver") || count < 1) return null;
+  return (
+    <button type="button" className="btn danger" disabled={busy} onClick={() => {
+      if (!window.confirm("End admin time on every laptop now (" + count + ")?")) return;
+      setBusy(true);
+      api("POST", "/api/admin/admin-time/end-all", {}).then(() => {
+        toast("Ending all admin time. Each laptop does it within a minute when it is online.");
+        if (onDone) onDone();
+      }).catch(failed).then(() => setBusy(false));
+    }}>{"End all admin time (" + count + ")"}</button>
+  );
+}
+
+// ---------------------------------------------------------------- rc.52: IT installs an app on laptops
+interface PickApp { id: number; name: string; publisher?: string | null; active: boolean; stage: string; icon_sha256?: string | null;
+  scope?: string; needs_approval?: boolean }
+
+/** "Install an app": pick an IO Store app; deviceIds: one laptop (its page, the quick view) or the ticked ones */
+export function useInstallApp(): (opts: { deviceIds: number[]; names?: string[]; onDone?: () => void }) => void {
+  const { showModal } = usePanel();
+  return (opts) => {
+    api<{ apps?: PickApp[] }>("GET", "/api/admin/store").then((d) => {
+      const apps = (d.apps || []).filter((a) => a.active).sort((a, b) => a.name.localeCompare(b.name));
+      showModal(<InstallApp apps={apps} opts={opts} onClose={() => showModal(null)} />);
+    }).catch(failed);
+  };
+}
+
+function InstallApp({ apps, opts, onClose }: {
+  apps: PickApp[]; opts: { deviceIds: number[]; names?: string[]; onDone?: () => void }; onClose(): void;
+}) {
+  const [q, setQ] = useState("");
+  const [pick, setPick] = useState(0);
+  const [isBusy, setBusy] = useState(false);
+  const shown = apps.filter((a) => !q || (a.name + " " + (a.publisher || "")).toLowerCase().includes(q.toLowerCase())).slice(0, 60);
+  const one = opts.deviceIds.length === 1;
+  const target = one ? (opts.names && opts.names[0]) || "this laptop" : opts.deviceIds.length + " laptops";
+  const chosen = apps.find((a) => a.id === pick);
+  return (
+    <Modal labelledBy="instTitle" onClose={onClose}>
+      <h2 id="instTitle">{"Install an app on " + target}</h2>
+      <p className="small">{"It installs as SYSTEM within a minute when the laptop is online (nobody needs admin rights), " +
+        "like an install from the IO Store app, and is kept in the activity log. An app that installs only for one person goes to the person signed in."}</p>
+      <Field label="Find the app">
+        <input className="in" type="search" value={q} autoFocus placeholder="App name or publisher"
+          onChange={(e) => setQ(e.currentTarget.value)} />
+      </Field>
+      <div className="picklist" role="listbox" aria-label="IO Store apps">
+        {shown.length ? shown.map((a) => (
+          <button key={a.id} type="button" role="option" aria-selected={a.id === pick ? "true" : "false"}
+            className={"pickrow" + (a.id === pick ? " on" : "")} onClick={() => setPick(a.id)}
+            onDoubleClick={() => setPick(a.id)}>
+            <span className="pickname"><b>{a.name}</b>
+              <span className="small">{[a.publisher, a.stage === "testing" ? "testing: only test laptops" : "",
+                a.scope === "user" ? "for the person signed in" : ""].filter(Boolean).join(", ")}</span></span>
+          </button>
+        )) : <div className="empty">No app matches. Add it in IO Store first.</div>}
+      </div>
+      <div className="btnrow end">
+        <button type="button" className="btn quiet" onClick={onClose}>Cancel</button>
+        <button type="button" className="btn primary" disabled={!chosen || isBusy} onClick={() => {
+          if (!chosen) return;
+          setBusy(true);
+          const done = (text: string) => { toast(text); onClose(); if (opts.onDone) opts.onDone(); };
+          if (one) {
+            api("POST", "/api/admin/devices/" + opts.deviceIds[0] + "/install", { app_id: chosen.id })
+              .then(() => done(chosen.name + " is being installed on " + target + " (within a minute when online)."))
+              .catch(failed).then(() => setBusy(false));
+          } else {
+            api<{ done: number[]; failed: { id: number; why: string }[] }>("POST", "/api/admin/devices/bulk",
+              { action: "install", ids: opts.deviceIds, app_id: chosen.id }).then((r) => {
+              done(chosen.name + ": installing on " + r.done.length + " of " + opts.deviceIds.length + " laptops" +
+                (r.failed.length ? ". Not on: " + r.failed.map((f) => f.why).slice(0, 3).join("; ") : ""));
+            }).catch(failed).then(() => setBusy(false));
+          }
+        }}>{chosen ? "Install " + chosen.name : "Install"}</button>
+      </div>
+    </Modal>
+  );
+}

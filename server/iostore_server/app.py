@@ -75,7 +75,9 @@ class BodyTooLarge(Exception):
 
 
 # --------------------------------------------------------------------------- ASGI middleware
-UPLOAD_PATH = "/api/admin/store/files"   # the only address that takes large bodies (installer files)
+UPLOAD_PATH = "/api/admin/store/files"   # installer files: an address that takes large bodies
+SELF_UPDATE_UPLOAD_PATH = "/api/admin/self-update/upload"   # rc.52: IO Store's own update file, large too
+UPLOAD_PATHS = (UPLOAD_PATH, SELF_UPDATE_UPLOAD_PATH)
 
 
 class SecurityMiddleware:
@@ -109,7 +111,7 @@ class SecurityMiddleware:
                     await self._reject_page(send)
                 return
 
-        limit = self.upload_bytes if path == UPLOAD_PATH else self.max_bytes
+        limit = self.upload_bytes if path in UPLOAD_PATHS else self.max_bytes
         if method in UNSAFE_METHODS:
             origin = headers.get("origin")
             if origin and origin.lower() not in self.allowed_origins:
@@ -1722,8 +1724,11 @@ def create_app(cfg, db: Database | None = None, start_workers: bool = True) -> S
         data = await read_json(request)
         action = data.get("action")
         ids = data.get("ids")
-        if action not in ("check", "update", "remove", "bring_back"):
-            raise ApiError(400, "action must be check, update, remove or bring_back.")
+        if action not in ("check", "update", "remove", "bring_back", "install"):
+            raise ApiError(400, "action must be check, update, install, remove or bring_back.")
+        app_id = data.get("app_id")
+        if action == "install" and not (isinstance(app_id, int) and not isinstance(app_id, bool)):
+            raise ApiError(400, "Choose the app to install.")
         if action in ("remove", "bring_back") and s.get("role") != "owner":
             raise ApiError(403, "Only an IT owner can remove laptops or bring them back.")
         if not isinstance(ids, list) or not ids or len(ids) > 500 or \
@@ -1739,6 +1744,8 @@ def create_app(cfg, db: Database | None = None, start_workers: bool = True) -> S
                         approvals.check_device(db, did, actor)
                     elif action == "update":
                         otherupdates.update_by_it(db, did, "all", actor)
+                    elif action == "install":
+                        approvals.install_by_it(db, did, app_id, actor)
                     elif action == "remove":
                         if not agentapi.remove_device(db, did, actor):
                             raise ValueError("not a laptop in use")
@@ -1880,6 +1887,13 @@ def create_app(cfg, db: Database | None = None, start_workers: bool = True) -> S
             return JSONResponse(await run_in_threadpool(selfupdate.retry, db, request.path_params["did"], actor_of(s)))
         except selfupdate.SelfUpdateError as exc:
             raise ApiError(exc.status, exc.message)
+
+    async def api_device_install(request: Request):
+        """rc.52: IT installs an IO Store app on this laptop (without the person asking)."""
+        s = await need(request, roles=("owner", "approver"), csrf=True)
+        data = await read_json(request)
+        return JSONResponse(await in_thread(approvals.install_by_it, db, request.path_params["did"], data.get("app_id"),
+                                            actor_of(s)))
 
     async def api_device_bring_back(request: Request):
         s = await need(request, roles=("owner",), csrf=True)
@@ -2218,8 +2232,9 @@ def create_app(cfg, db: Database | None = None, start_workers: bool = True) -> S
         Route("/api/admin/joins/{jid:int}/{what:str}", api_join_decide, methods=["POST"]),
         Route("/api/admin/devices/{did:int}/remove", api_device_remove, methods=["POST"]),
         Route("/api/admin/devices/{did:int}/bring-back", api_device_bring_back, methods=["POST"]),
+        Route("/api/admin/devices/{did:int}/install", api_device_install, methods=["POST"]),
         Route("/api/admin/self-update", api_self_update, methods=["GET"]),
-        Route("/api/admin/self-update/upload", api_self_update_upload, methods=["POST"]),
+        Route(SELF_UPDATE_UPLOAD_PATH, api_self_update_upload, methods=["POST"]),
         Route("/api/admin/self-update/release", api_self_update_release, methods=["POST"]),
         Route("/api/admin/self-update/ring", api_self_update_ring, methods=["POST"]),
         Route("/api/admin/self-update/retry/{did:int}", api_self_update_retry, methods=["POST"]),

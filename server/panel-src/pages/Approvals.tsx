@@ -231,7 +231,7 @@ function Waiting({ rows, recent, rules, reload, first }: { rows: RequestRow[]; r
     <div className="split">
       <WaitKeys rows={rows} shown={shown} pick={pick} />
       <div className="tablebox waitlist">
-        <table className="t picker" aria-label="Waiting requests: pick one to see it and decide">
+        <table className="t picker stackphone" aria-label="Waiting requests: pick one to see it and decide">
           <thead><tr><th scope="col">Person and laptop</th><th scope="col">Asked for</th><th scope="col">Asked</th></tr></thead>
           <tbody>{rows.map((x, i) => {
             const person = x.person || {};
@@ -240,7 +240,16 @@ function Waiting({ rows, recent, rules, reload, first }: { rows: RequestRow[]; r
             return (
               <tr key={x.id} ref={(el) => { trs.current[x.id] = el; }} className={"pick" + (x.id === shown ? " on" : "")} tabIndex={0} data-id={x.id}
                 aria-selected={x.id === shown ? "true" : "false"}
-                onClick={(e) => { const t = e.target as Element; if (!t.closest("a, button")) pick(x.id); }}
+                onClick={(e) => {
+                  const t = e.target as Element;
+                  if (t.closest("a, button")) return;
+                  pick(x.id);
+                  // rc.53: on a phone the request is shown under the list: go to it (Approve, Say no)
+                  if (window.innerWidth <= 820) window.setTimeout(() => {
+                    const pane = document.querySelector(".waitpane");
+                    if (pane) pane.scrollIntoView({ block: "start", behavior: "smooth" });
+                  }, 50);
+                }}
                 onKeyDown={(e) => {
                   if (e.key === "Enter" || e.key === " ") { e.preventDefault(); pick(x.id); }
                   else if (e.key === "ArrowDown" && rows[i + 1]) { e.preventDefault(); pick(rows[i + 1].id, true); }
@@ -273,13 +282,13 @@ function RunningRow({ r, rules, reload }: { r: RunRow; rules: Rules; reload: Rel
     <tr>
       <th scope="row"><PersonCell p={r.person} sub={r.account} /></th>
       <td><LaptopTag name={r.device.name} /></td>
-      <td className="nw">{when(r.started_utc)}</td>
+      <td className="nw" data-label="Started ">{when(r.started_utc)}</td>
       <td className="nw"><b>{minText(r.minutes_left) + " left"}</b><span className="small" style={{ display: "block" }}>{"until " + when(r.ends_utc)}</span>
         {r.changing_to_utc ? <span className="small" style={{ display: "block" }}>{"Changing to " + when(r.changing_to_utc) + " (when the laptop picks it up)"}</span> : null}</td>
       <td>{r.reason || ""}{r.given_by_it ? <span className="small" style={{ display: "block" }}>Given by IT without a request</span> : null}
         {r.ticket ? <span className="small" style={{ display: "block" }}>{"Ticket " + r.ticket}</span> : null}
         {r.already_admin ? <span className="small" style={{ display: "block" }}>Was already an administrator</span> : null}</td>
-      <td className="small">{r.approved_by || ""}</td>
+      <td className="small" data-label={r.approved_by ? "Given by " : undefined}>{r.approved_by || ""}</td>
       <td className="acts">
         <div className="btnrow" hidden={changing}>
           <button type="button" className="btn" disabled={!canAct || r.ending} onClick={() => setChanging(true)}>Change time</button>
@@ -367,7 +376,7 @@ export function ApprovalsPage({ params }: { params: Record<string, string> }) {
               })} /> : null}
           </div></div>
         <div className="tablebox">{!running ? loading : !running.length ? <div className="empty">No admin time is running</div> : (
-          <table className="t">
+          <table className="t stackphone">
             <thead><tr><th scope="col">Person</th><th scope="col">Laptop</th><th scope="col">Started</th><th scope="col">Ends</th>
               <th scope="col">Why</th><th scope="col">Given by</th><th scope="col"><span className="sr">End</span></th></tr></thead>
             <tbody>{running.map((r) => <RunningRow key={r.id} r={r} rules={rules} reload={reload} />)}</tbody>

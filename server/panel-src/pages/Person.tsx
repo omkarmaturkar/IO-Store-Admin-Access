@@ -1,7 +1,7 @@
 // One person: admin time now and the rules for them, what waits for IT, their laptops and their activity log.
 import { useEffect, useRef, useState } from "react";
 import { api, failed, toast } from "../lib/api";
-import { useGiveAdminTime } from "../lib/admintime";
+import { AdminTimeActions, useGiveAdminTime } from "../lib/admintime";
 import { Timeline } from "../lib/events";
 import type { TimelineCtl } from "../lib/events";
 import { minText, minutesAgo, when } from "../lib/format";
@@ -13,13 +13,14 @@ import { ChipGroup, LaptopTag, Select, StatusDot, BackButton } from "../lib/ui";
 interface PersonData {
   id: number; name: string; initials: string; upn?: string; job_title?: string | null; department?: string | null;
   office?: string | null; account_enabled?: boolean | null;
-  admin: { state: string; text?: string; ends_utc?: string | null; fraction_left?: number; device_name?: string | null };
+  admin: { state: string; text?: string; ends_utc?: string | null; fraction_left?: number; device_name?: string | null; session_id?: number | null };
   admin_time_allowed?: boolean;
   admin_requests_standard?: number;
   admin_requests_choices?: number[];
   admin_today?: { limit: number; used: number; standard: boolean } | null;
   admin_rules?: { ask?: number[] } | null;
-  waiting: { text: string; created_utc: string }[];
+  waiting: { id?: number; text: string; created_utc: string }[];
+  open_alerts?: number;
   devices: { id: number; name: string; model?: string | null; status?: string; online?: boolean; offline_text?: string | null; health?: Health | null }[];
   intune_devices?: { id: number; name: string; model?: string | null; compliance?: string | null }[];
 }
@@ -101,12 +102,15 @@ export function PersonPage({ pid }: { pid: number }) {
                   <span className="bar" style={{ width: "100%" }}><i style={{ width: Math.round((p.admin.fraction_left || 0) * 100) + "%" }} /></span>
                 </div>
                 {p.admin.device_name ? <LaptopTag name={p.admin.device_name} /> : null}
+                {p.admin.session_id ? <AdminTimeActions small sessionId={p.admin.session_id}
+                  who={p.name + (p.admin.device_name ? " on " + p.admin.device_name : "")} onDone={() => { loadDetail(true).catch(failed); }} /> : null}
               </div>
             ) : null}
             {me.role === "owner" && p.admin.state !== "active" ? (
               <button type="button" className="btn" onClick={() => give({ personId: p.id, onDone: () => { loadDetail(true).catch(failed); } })}>
                 Give admin time</button>
             ) : null}
+            {p.open_alerts ? <a className="btn" href={"#/alerts?person=" + p.id}>{"Alerts (" + p.open_alerts + ")"}</a> : null}
             <a className="btn" href={"/api/admin/people/" + p.id + "/events.csv"} download=""><Icon name="download" />Download log (CSV)</a>
           </div>
         </div>
@@ -156,7 +160,8 @@ export function PersonPage({ pid }: { pid: number }) {
           <div className="card" style={{ padding: "8px 20px" }}>
             {p.waiting.map((r, i) => (
               <div key={i} className={"waitrow" + (i ? " line" : "")}><span className="dot warn">{r.text}</span>
-                <span className="small">{minutesAgo(r.created_utc)}</span></div>
+                <span className="small">{minutesAgo(r.created_utc)}</span>
+                {r.id ? <a className="btn small" href={"#/approvals?r=" + r.id}>Decide</a> : null}</div>
             ))}
           </div></div>
       ) : null}</div>

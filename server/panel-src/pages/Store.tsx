@@ -5,7 +5,7 @@ import { AppIcon, AppIconOrSet, plainName } from "../lib/apps";
 import { plural, sizeText, when } from "../lib/format";
 import { Icon } from "../lib/icons";
 import { useAlive, useNav, usePanel } from "../lib/panel";
-import { ActButton, PageHead } from "../lib/ui";
+import { ActButton, ChipGroup, SearchBox } from "../lib/ui";
 import { StoreForm } from "./StoreForm";
 import type { StoreApp, StoreData } from "./StoreForm";
 
@@ -78,11 +78,6 @@ function StageCell({ a, owner, load }: { a: ListApp; owner: boolean; load(): voi
   return (
     <td><span className="dot">Published</span>
       {a.stage_by ? <span className="small" style={{ display: "block" }}>{"by " + a.stage_by + ", " + when(a.stage_utc)}</span> : null}
-      {owner ? <span style={{ display: "block" }}><ActButton className="linkbtn small" label="Back to testing"
-        confirm={"Take " + a.name + " back to testing? Only test laptops see it until you publish it again. Apps already installed stay."}
-        run={() => api("POST", "/api/admin/store/apps/" + a.id + "/stage", { stage: "testing" }).then(() => {
-          toast(a.name + " is back in testing"); load();
-        })} /></span> : null}
       <UpdateLines a={a} owner={owner} load={load} /></td>
   );
 }
@@ -157,6 +152,21 @@ function OthersRow({ x, rule, owner, mayRun, load, openForm }: {
   </>);
 }
 
+// rc.53: find an app quickly: a search and a few filters over the list (the list is all on one page)
+type StoreView = "all" | "testing" | "approval" | "update" | "out";
+function inView(a: ListApp, view: StoreView): boolean {
+  if (view === "testing") return a.active && a.stage === "testing";
+  if (view === "approval") return a.active && !!a.needs_approval;
+  if (view === "update") return a.active && !!(a.update_found && a.update_found.version && a.update_found.laptops > 0);
+  if (view === "out") return !a.active;
+  return true;
+}
+function matches(a: ListApp, q: string): boolean {
+  if (!q) return true;
+  const t = q.toLowerCase();
+  return [a.name, a.publisher, a.category, a.winget_id, a.file_name].some((x) => !!x && String(x).toLowerCase().indexOf(t) >= 0);
+}
+
 export function StorePage({ params }: { params: Record<string, string> }) {
   useNav("store");
   const { me, openDrawer } = usePanel();
@@ -167,6 +177,9 @@ export function StorePage({ params }: { params: Record<string, string> }) {
   const [form, setForm] = useState<{ app: StoreApp | null; suggest?: string; n: number } | null>(null);
   const request = useRef(params.request || "");
   const flashed = useRef(false);
+  const [q, setQ] = useState(params.q || "");
+  const [view, setView] = useState<StoreView>(() => (["testing", "approval", "update", "out"].indexOf(params.view || "") >= 0
+    ? params.view as StoreView : "all"));
 
   async function load(): Promise<void> {
     const d = await api<StoreAnswer>("GET", "/api/admin/store");
@@ -196,10 +209,17 @@ export function StorePage({ params }: { params: Record<string, string> }) {
 
   const t = data ? data.testers || [] : [];
   const others = data ? data.others || { apps: [], rule: "person" } : null;
+  const all = data ? data.apps : [];
+  const shown = all.filter((a) => inView(a, view) && matches(a, q));
+  const n = (v: StoreView) => all.filter((a) => inView(a, v)).length;
   return (
     <div className="sect" style={{ gap: "24px" }}>
-      <PageHead title="IO Store" sub={"The apps people can install from the IO Store app. They install in the background, so nobody " +
-        "gets admin rights for them."} right={owner ? <button type="button" className="btn primary" onClick={() => openForm(null)}><Icon name="plus" />Add an app</button> : null} />
+      <div className="head"><div><h1>IO Store</h1>
+        <div className="sub">The apps people install from the IO Store app, in the background, without admin rights.</div></div>
+        <div className="headright">
+          <SearchBox id="sq" label="Search the IO Store apps" placeholder="Search app, publisher or winget ID" value={q} onInput={setQ} />
+          {owner ? <button type="button" className="btn primary" onClick={() => openForm(null)}><Icon name="plus" />Add an app</button> : null}
+        </div></div>
       {/* New apps are tried on IT's test laptops first; people see them only after IT publishes them. */}
       <div>{data ? (
         <div className="card setrow testinfo">
@@ -212,12 +232,22 @@ export function StorePage({ params }: { params: Record<string, string> }) {
       ) : null}</div>
       <div>{form && data ? <StoreForm key={form.n} app={form.app} suggestName={form.suggest} data={data} request={request.current}
         onClose={() => setForm(null)} onSaved={() => { if (!form.app || !form.app.id) request.current = ""; reload(); }} /> : null}</div>
+      {data && all.length ? (
+        <ChipGroup label="Show" selected={view} onPick={(k) => setView(k as StoreView)} items={[
+          { key: "all", label: "All", count: all.length }, { key: "testing", label: "Testing", count: n("testing") },
+          { key: "approval", label: "IT approves", count: n("approval") },
+          { key: "update", label: "New version going out", count: n("update") },
+          { key: "out", label: "Taken out", count: n("out") },
+        ]} />
+      ) : null}
       <section className="sect"><div className="tablebox">{!data ? <div className="empty">Loading...</div>
-        : !data.apps.length ? <div className="empty">{owner ? "No apps yet. Add the first one with Add an app." : "No apps yet."}</div> : (
+        : !data.apps.length ? <div className="empty">{owner ? "No apps yet. Add the first one with Add an app." : "No apps yet."}</div>
+        : !shown.length ? <div className="empty">{"No app matches" + (q ? " \u201c" + q + "\u201d" : "") + ". "}
+          <button type="button" className="linkbtn" onClick={() => { setView("all"); setQ(""); const b = document.getElementById("sq") as HTMLInputElement | null; if (b) b.value = ""; }}>Show every app</button></div> : (
           <table className="t storet">
             <thead><tr><th scope="col">App</th><th scope="col">Comes from</th><th scope="col" className="num opt">Installs</th>
               <th scope="col">State</th><th scope="col"><span className="sr">Change</span></th></tr></thead>
-            <tbody>{data.apps.map((a) => (
+            <tbody>{shown.map((a) => (
               <tr key={a.id} className={a.active ? undefined : "dim"} id={"app-" + a.id}>
                 <th scope="row"><div className="appcell"><AppIcon a={a} size={36} />
                   <span><b style={{ fontWeight: 500, display: "block" }}>{a.name}</b>
@@ -238,7 +268,7 @@ export function StorePage({ params }: { params: Record<string, string> }) {
                 <StageCell a={a} owner={owner} load={reload} />
                 <td className="acts">
                   {owner ? (
-                    // "Take out" is in the Change form, so a row has two buttons at most
+                    // "Back to testing" and "Take it out" are in the Change form: a row has Publish, Change and History at most
                     <div className="btnrow">
                       {a.active && a.stage === "testing" ? <ActButton className="btn primary" label="Publish" run={() => {
                         const tried = (a.tests || []).some((x) => x.state === "ok");
@@ -255,11 +285,13 @@ export function StorePage({ params }: { params: Record<string, string> }) {
                       <button type="button" className="btn" onClick={() => openForm(a)}>Change</button>
                       {a.active ? null : <ActButton className="btn quiet" label="Show again" run={() => api("POST", "/api/admin/store/apps/" + a.id, { active: true })
                         .then(() => { toast(a.name + " is in the store again"); reload(); })} />}
+                      <button type="button" className="btn quiet" title="The last installs and uninstalls, and why one failed"
+                        onClick={() => openDrawer("apphistory", a.id)}>History</button>
                     </div>
-                  ) : null}
-                  <div style={{ marginTop: "6px", textAlign: "right" }}>
-                    <button type="button" className="linkbtn small" title="The last installs and uninstalls, and why one failed"
-                      onClick={() => openDrawer("apphistory", a.id)}>History</button></div>
+                  ) : (
+                    <button type="button" className="btn quiet" title="The last installs and uninstalls, and why one failed"
+                      onClick={() => openDrawer("apphistory", a.id)}>History</button>
+                  )}
                 </td>
               </tr>
             ))}</tbody>
