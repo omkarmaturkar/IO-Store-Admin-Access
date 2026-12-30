@@ -12,6 +12,7 @@ interface DeviceRow {
   flags: { defender: boolean | null; bitlocker: boolean | null; firewall: boolean | null };
   intune?: IntuneInfo | null; windows?: string | null; last_seen_utc?: string | null;
   agent_version?: string | null; older?: boolean;
+  removed_utc?: string | null; removed_text?: string | null;
 }
 interface DevicesAnswer extends Paged<DeviceRow> {
   counts: { all: number; online: number; offline: number; problems: number; admins: number; older?: number; no_agent: number;
@@ -21,7 +22,7 @@ interface DevicesAnswer extends Paged<DeviceRow> {
 
 /** the IO Store version on the laptop (rc.43); an older one than the newest on a laptop in use is marked */
 function VersionCell({ r, newest }: { r: DeviceRow; newest: string }) {
-  if (r.kind === "intune") return <span className="muted">-</span>;
+  if (r.kind === "intune" || (r.status && r.status !== "active")) return <span className="muted">-</span>;
   if (!r.agent_version) return <span className="muted">Not reported</span>;
   if (r.older) return <span className="dot warn" title={"Older than " + newest + ": Intune updates it"}>{r.agent_version}
     <span className="sr">, older than {newest}</span></span>;
@@ -141,7 +142,8 @@ export function DevicesPage({ params }: { params: Record<string, string> }) {
               <th scope="row"><div className="lastcell"><DeviceLink id={r.id} name={r.name} kind={r.kind} /><span className="small">{r.model || ""}</span></div></th>
               <td>{r.person ? <a href={"#/person/" + r.person.id}>{r.person.name}</a> : <span className="muted">Nobody yet</span>}</td>
               <td>{r.kind === "intune" ? <span className="dot off">Agent not installed</span>
-                : r.status === "active" ? <StatusDot online={r.online} offlineText={r.offline_text} /> : <span className="dot off">Removed</span>}</td>
+                : r.status === "active" ? <StatusDot online={r.online} offlineText={r.offline_text} />
+                : <span className="dot off">{(r.removed_text || "Removed") + (r.removed_utc ? " " + when(r.removed_utc) : "")}</span>}</td>
               <td>{r.kind === "intune" ? <span className="muted">Needs the agent</span> : <HealthCell r={r} />}</td>
               <td><ComplianceCell i={r.intune} /></td>
               <td>{r.windows || ""}</td>

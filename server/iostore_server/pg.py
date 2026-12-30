@@ -509,8 +509,24 @@ def drop_database(target: PgTarget) -> None:
     if not re.fullmatch(r"[a-z_][a-z0-9_]{0,62}", target.dbname) or target.dbname in ("postgres", "template0",
                                                                                          "template1"):
         raise PgError("Not a database the IO Store made")
+    # rc.50: PostgreSQL's own clean-up (autovacuum) may be working in that database for a moment; an account that
+    # is not a superuser may not end it (PostgreSQL 17: pg_signal_autovacuum_worker), so WITH (FORCE) is refused
+    # ("permission denied to terminate process"). New connections are kept out first (autovacuum leaves a database
+    # that allows none), then the drop is tried again for up to about 30 seconds.
+    import time
     with target.connect(dbname="postgres") as c:
-        c.execute(f'DROP DATABASE IF EXISTS "{target.dbname}" WITH (FORCE)')
+        try:
+            c.execute(f'ALTER DATABASE "{target.dbname}" WITH ALLOW_CONNECTIONS false')
+        except Exception:  # noqa: BLE001 - not there, or not ours to change: the drop says
+            pass
+        for i in range(60):
+            try:
+                c.execute(f'DROP DATABASE IF EXISTS "{target.dbname}" WITH (FORCE)')
+                return
+            except Exception as exc:  # noqa: BLE001 - only "cannot end a connection" and "in use" are waited for
+                if getattr(exc, "sqlstate", "") not in ("42501", "55006") or i == 59:
+                    raise
+                time.sleep(0.5)
 
 
 def auto_name(data_dir: Path) -> str:

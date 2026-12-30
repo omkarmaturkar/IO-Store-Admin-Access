@@ -58,6 +58,13 @@ def keys_for(type_: str, summary: str, details: dict) -> tuple[list[tuple[str, s
     that ends a problem (only used when it is not an alert itself)."""
     d = details if isinstance(details, dict) else {}
     act = d.get("action")
+    # the laptop left the list (rc.50): every open alert of that laptop is closed ("*" = all of its keys)
+    if type_ == "LAPTOP_AGENT_REMOVED":
+        return [], [("*", "IO Store was removed from the laptop")]
+    if type_ == "LAPTOP_REMOVED":
+        return [], [("*", "The laptop was removed in the admin panel")]
+    if type_ == "LAPTOP_REMOVED_IN_ADMIN_TIME":
+        return [("admin_end:removed", "admin_end", summary)], []
     if type_ == "HEALTH_PROBLEM":
         return [(f"health:{_low(f)}", "health", f"{HEALTH_NAMES.get(_low(f), str(f))} is off")
                 for f in (d.get("off") or []) if _low(f)] or [("health:?", "health", summary)], []
@@ -163,8 +170,14 @@ def on_event(c: sqlite3.Connection, seq: int, ts: str, type_: str, severity: str
             c.execute("INSERT OR IGNORE INTO alert_events(alert_id, seq) VALUES(?,?)", (aid, seq))
         return
     for key, why in resolves:
-        for row in c.execute("SELECT id FROM alerts WHERE akey=? AND device_id IS ? AND status!='resolved'",
-                             (key, device_id)).fetchall():
+        if key == "*":
+            if device_id is None:
+                continue
+            rows = c.execute("SELECT id FROM alerts WHERE device_id=? AND status!='resolved'", (device_id,)).fetchall()
+        else:
+            rows = c.execute("SELECT id FROM alerts WHERE akey=? AND device_id IS ? AND status!='resolved'",
+                             (key, device_id)).fetchall()
+        for row in rows:
             c.execute("UPDATE alerts SET status='resolved', resolved_utc=?, resolved_by='automatic', resolved_how='auto', "
                       "note=? WHERE id=?", (ts, why[:300], row["id"]))
             c.execute("INSERT OR IGNORE INTO alert_events(alert_id, seq) VALUES(?,?)", (row["id"], seq))

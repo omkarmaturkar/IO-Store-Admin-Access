@@ -38,6 +38,7 @@ import os
 import sys
 import threading
 import time
+from pathlib import Path
 
 from . import VERSION
 from .client import Client, ServerError, check_server_url
@@ -334,6 +335,19 @@ def cmd_version(args) -> int:
     return 0
 
 
+def cmd_goodbye(args) -> int:
+    """Tell the server that IO Store is being removed from this laptop (rc.50; uninstall.ps1 runs it before it
+    removes anything). One line of JSON; exit code as goodbye.py says."""
+    from . import goodbye
+    from .local import PACKAGE_ROOT
+    try:
+        result = goodbye.run(args.how, Path(args.data), PACKAGE_ROOT, version=VERSION)
+    except Exception as exc:  # noqa: BLE001 - one JSON line, whatever happened
+        result = {"result": "failed", "message": f"{type(exc).__name__}: {exc}"[:300]}
+    print(goodbye.line(result))
+    return goodbye.EXIT.get(result.get("result"), 1)
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="iostore_agent", description="IO Store + Admin Access agent")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -367,6 +381,8 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--reason", default="", help="why you need it")
     add("requests", cmd_requests, "show your requests on this laptop")
     add("version", cmd_version, "show the version")
+    p = add("goodbye", cmd_goodbye, "tell the server that IO Store is being removed from this laptop")
+    p.add_argument("--how", default="uninstall", choices=["script", "uninstall", "uninstall_data"])
     add("backstop", cmd_backstop, "(run by Windows) the second clean-up of admin time")
     args = parser.parse_args(argv)
     try:

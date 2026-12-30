@@ -159,9 +159,12 @@ class AgentAuth:
         if not row:
             raise AgentError(401, "This laptop is not registered here.", "unknown_device")
         device = dict(row)
-        if device["status"] != "active":
-            raise AgentError(403, "This laptop was removed in the admin panel. Register it again with a new laptop code.",
-                             "removed")
+        # rc.50: a laptop whose own uninstall said goodbye but kept its key comes back by itself when IO Store is
+        # installed again (its key proves it is the same laptop); one IT removed, or whose key was deleted, does not
+        comes_back = device["status"] == "retired" and device.get("removed_how") == "uninstall"
+        if device["status"] != "active" and not comes_back:
+            raise AgentError(403, "This laptop was removed. Install the current IO Store package: the laptop joins "
+                             "again by itself.", "removed")
         try:
             key = Ed25519PublicKey.from_public_bytes(base64.b64decode(device["public_key"]))
             key.verify(base64.b64decode(sig, validate=True), signing_text(method, path, ts, nonce, body))
@@ -171,6 +174,10 @@ class AgentAuth:
         if not self.nonces.add(device["id"], nonce):
             self._log_refused(device, "the same request was sent twice", address)
             raise AgentError(401, "This request was already used.", "replay")
+        if comes_back:
+            if path.split("?")[0] == "/api/agent/goodbye":
+                raise AgentError(403, "This laptop was already removed.", "removed")
+            device = come_back(self.db, device, address)
         return device
 
 
@@ -218,14 +225,16 @@ def put_device(c, f: dict, address: str, now: str, recent: str = "block") -> tup
     if row["serial"] and f["serial"] and row["serial"].upper() != f["serial"].upper():
         # a different laptop now has this name: keep the old one's history under another name
         old_name = f"{row['name']}-old-{row['id']}"[:63]
-        c.execute("UPDATE devices SET name=?, status='retired' WHERE id=?", (old_name, row["id"]))
+        c.execute("UPDATE devices SET name=?, status='retired', removed_utc=?, removed_how='replaced' WHERE id=?",
+                  (old_name, now, row["id"]))
         cur = c.execute(
             "INSERT INTO devices(name, serial, model, os_version, agent_version, public_key, registered_utc, "
             "last_ip, status) VALUES(?,?,?,?,?,?,?,?, 'active')", cols)
         return int(cur.lastrowid), None, "replaced", old_name
     how = "back" if row["status"] != "active" else "again"
     c.execute("UPDATE devices SET public_key=?, serial=?, model=?, os_version=?, agent_version=?, "
-              "registered_utc=?, last_ip=?, status='active', baseline_json=NULL WHERE id=?",
+              "registered_utc=?, last_ip=?, status='active', baseline_json=NULL, removed_utc=NULL, removed_how=NULL "
+              "WHERE id=?",
               (f["public_key"], f["serial"] or row["serial"], f["model"], f["os_version"], f["agent_version"], now,
                address, row["id"]))
     return int(row["id"]), row["person_id"], how, None
@@ -266,15 +275,102 @@ def register(db: Database, data: dict, address: str, codes: bool = True) -> dict
     return registered(db, f, address, device_id, person_id, how, old_name, f"agent ({address})", {"code": label})
 
 
+# --------------------------------------------------------------------------- a laptop leaves the list (rc.50)
+# how a laptop left: devices.removed_how (the Devices page and the laptop's page say it)
+REMOVED_TEXT = {
+    "it": "Removed in the admin panel",
+    "script": "IO Store removed from the laptop",
+    "uninstall": "IO Store uninstalled",
+    "uninstall_data": "IO Store uninstalled",
+    "replaced": "Replaced by a new laptop with this name",
+}
+GOODBYE_HOWS = ("script", "uninstall", "uninstall_data")
+GOODBYE_WHO = {"script": "the removal script (Remove-IOStore.ps1)", "uninstall": "the IO Store uninstall",
+               "uninstall_data": "the IO Store uninstall (with the laptop's key)"}
+
+
+def retire(c, device_id: int, how: str, now: str) -> int:
+    """The laptop leaves the list, in an open transaction: retired, with when and how; no longer linked to its
+    Intune record, so the Devices page shows it at once as "Agent not installed" (the next Intune read links only
+    laptops in use); its jobs that were waiting are cancelled. Returns how many jobs were cancelled."""
+    c.execute("UPDATE devices SET status='retired', removed_utc=?, removed_how=? WHERE id=?", (now, how, device_id))
+    c.execute("UPDATE intune_devices SET device_id=NULL WHERE device_id=?", (device_id,))
+    jobs = c.execute("SELECT id, request_id FROM jobs WHERE device_id=? AND status IN ('queued','sent')",
+                     (device_id,)).fetchall()
+    for j in jobs:
+        c.execute("UPDATE jobs SET status='cancelled', finished_utc=?, result=? WHERE id=?",
+                  (now, "The laptop left the list", j["id"]))
+        if j["request_id"]:
+            c.execute("UPDATE requests SET status='cancelled', ok=0, result=? WHERE id=? AND status='approved'",
+                      ("The laptop left the list", j["request_id"]))
+    return len(jobs)
+
+
 def remove_device(db: Database, device_id: int, actor: str) -> bool:
+    now = now_utc()
     with db.tx() as c:
         row = c.execute("SELECT * FROM devices WHERE id=?", (device_id,)).fetchone()
         if not row or row["status"] != "active":
             return False
-        c.execute("UPDATE devices SET status='retired' WHERE id=?", (device_id,))
+        jobs = retire(c, device_id, "it", now)
     audit.record(db, "LAPTOP_REMOVED", f"{row['name']} removed from the admin panel; its agent stops reporting",
-                 severity="warn", actor=actor, device_id=device_id, person_id=row["person_id"])
+                 severity="warn", actor=actor, device_id=device_id, person_id=row["person_id"],
+                 details={"jobs_cancelled": jobs} if jobs else None)
     return True
+
+
+def goodbye(db: Database, device: dict, data: dict, address: str) -> dict:
+    """POST /api/agent/goodbye (rc.50): IO Store is being removed from this laptop (the removal script, or the
+    laptop package's uninstall). Sent with the laptop's own signature before anything is deleted, so the panel
+    shows the laptop as without IO Store at once, instead of "Offline" with its old version."""
+    how = _text(data, "how", 20) or "script"
+    if how not in GOODBYE_HOWS:
+        raise AgentError(400, "how must be script, uninstall or uninstall_data.", "bad_request")
+    version = _text(data, "agent_version", 40)
+    now = now_utc()
+    with db.tx() as c:
+        row = c.execute("SELECT * FROM devices WHERE id=?", (device["id"],)).fetchone()
+        if not row or row["status"] != "active":
+            raise AgentError(403, "This laptop was already removed.", "removed")
+        session = c.execute("SELECT * FROM admin_sessions WHERE device_id=? AND ended_utc IS NULL AND ends_utc > ? "
+                            "ORDER BY id DESC LIMIT 1", (device["id"], now)).fetchone()
+        jobs = retire(c, device["id"], how, now)
+        c.execute("UPDATE devices SET last_ip=? WHERE id=?", (address, device["id"]))
+        person_name = _person_name(c, row["person_id"])
+    name = row["name"]
+    version_text = f" ({version})" if version else (f" ({row['agent_version']})" if row["agent_version"] else "")
+    audit.record(db, "LAPTOP_AGENT_REMOVED", f"IO Store{version_text} removed from {name} by {GOODBYE_WHO[how]}; "
+                 "the laptop no longer reports", severity="warn", actor=f"agent ({address})", device_id=device["id"],
+                 person_id=row["person_id"],
+                 details={"how": how, "agent_version": version or row["agent_version"], "address": address,
+                          "jobs_cancelled": jobs})
+    if session:
+        text = (f"IO Store was removed from {name} while admin time was still running: the admin rights may still "
+                "be on the laptop. Check it.")
+        audit.record(db, "LAPTOP_REMOVED_IN_ADMIN_TIME", text, severity="alert", actor=f"agent ({address})",
+                     device_id=device["id"], person_id=row["person_id"],
+                     details={"admin_session_id": session["id"], "how": how, "ends_utc": session["ends_utc"]},
+                     teams=_teams("IO Store removed during admin time", dict(row), person_name, text))
+    try:
+        live.LIVE.event_recorded()
+    except Exception:  # noqa: BLE001 - the panel refreshes by itself anyway
+        pass
+    return {"ok": True, "device_id": device["id"], "removed_utc": now}
+
+
+def come_back(db: Database, device: dict, address: str) -> dict:
+    """A laptop whose plain uninstall said goodbye (key kept) reported again: IO Store is installed again."""
+    now = now_utc()
+    with db.tx() as c:
+        cur = c.execute("UPDATE devices SET status='active', removed_utc=NULL, removed_how=NULL WHERE id=? "
+                        "AND status='retired' AND removed_how='uninstall'", (device["id"],))
+        changed = bool(cur.rowcount)
+        row = c.execute("SELECT * FROM devices WHERE id=?", (device["id"],)).fetchone()
+    if changed:
+        audit.record(db, "LAPTOP_AGENT_BACK", f"IO Store installed again on {row['name']}; it reports again",
+                     severity="info", actor=f"agent ({address})", device_id=device["id"], person_id=row["person_id"],
+                     details={"address": address})
+    return dict(row)
 
 
 def device_by_name(db: Database, name: str) -> dict | None:

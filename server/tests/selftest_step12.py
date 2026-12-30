@@ -201,7 +201,7 @@ def fake(args) -> int:
             return dict(r) if r else {}
 
         check("Database version 21: the laptops waiting to join have their own table",
-              db.schema_version() == SCHEMA_VERSION == 21 and request_row("x") == {})
+              db.schema_version() == SCHEMA_VERSION >= 21 and request_row("x") == {})
 
         # ---------------------------------------------------------------- the device certificate
         g1 = str(uuid.uuid4())

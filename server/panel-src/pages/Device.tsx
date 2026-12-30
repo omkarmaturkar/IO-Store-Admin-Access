@@ -25,6 +25,7 @@ interface OtherRow {
 }
 interface DeviceData {
   id: number; name: string; status: string; model?: string | null; online?: boolean; offline_text?: string | null;
+  removed_utc?: string | null; removed_text?: string | null;
   last_seen_utc?: string | null; registered_utc?: string | null; last_ip?: string | null; apps_count: number;
   person?: { id: number; name: string } | null;
   signed_in?: { account?: string; upn?: string } | null;
@@ -198,7 +199,8 @@ export function DevicePage({ did, tab: askedTab }: { did: number; tab?: string }
         <section className="sect">
           <h2>Health</h2>
           <div className="card lap">
-            <div className="top">{d.status === "active" ? <StatusDot online={d.online} offlineText={d.offline_text} /> : <span className="dot off">Removed</span>}
+            <div className="top">{d.status === "active" ? <StatusDot online={d.online} offlineText={d.offline_text} />
+              : <span className="dot off">{(d.removed_text || "Removed") + (d.removed_utc ? " " + when(d.removed_utc) : "")}</span>}
               {d.last_seen_utc ? <span className="small">{"Last report " + when(d.last_seen_utc)}</span> : null}</div>
             <HealthFacts dv={d} />
           </div>

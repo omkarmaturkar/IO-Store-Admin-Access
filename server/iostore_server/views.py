@@ -11,7 +11,7 @@ import json
 import re
 from collections import Counter
 
-from . import audit, knownaccts, people
+from . import agentapi, audit, knownaccts, people
 from .db import Database, now_utc
 
 
@@ -90,6 +90,11 @@ def _device_row(d: dict, person: dict | None) -> dict:
         "flags": _flags(h), "problems": _problems(h),
         "extra_admins": h.get("extra_admins") or [], "signed_in": signed,
         "disk_free_gb": h.get("disk_free_gb"), "disk_total_gb": h.get("disk_total_gb"),
+        # rc.50: how and when a laptop left the list (Devices page, Removed; the laptop's page)
+        "removed_utc": d.get("removed_utc") if d["status"] != "active" else None,
+        "removed_how": d.get("removed_how") if d["status"] != "active" else None,
+        "removed_text": (agentapi.REMOVED_TEXT.get(d.get("removed_how") or "", "Removed")
+                         if d["status"] != "active" else None),
     }
 
 

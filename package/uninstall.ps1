@@ -11,6 +11,8 @@
   The agent's folder (C:\ProgramData\IOStore\Agent: this laptop's registration and key) is kept, so a new
   install reports as the same laptop. -RemoveData removes it too (the laptop must then be registered again).
   Admin time still running is not ended by the uninstall: end it in the panel first.
+  Before the program is removed, the IO Store server is told (rc.50), so the panel shows the laptop as without
+  IO Store at once. Without -RemoveData the laptop comes back by itself when IO Store is installed again.
 
   Exit code 0: removed. 1: something could not be removed (see the lines, and
   C:\ProgramData\IOStore\Watchdog\uninstall.log).
@@ -73,6 +75,29 @@ Step 'Service stopped and removed, IO Store programs ended' {
         if (Get-Service -Name $IOS.Service -ErrorAction SilentlyContinue) { throw ("the service is still there: {0}" -f $r.Text) }
     }
 }
+# rc.50: the server is told before the program goes (the agent's "goodbye", signed with this laptop's key); the
+# service is already stopped, so nothing reports after it. Never a reason for the uninstall to fail.
+try {
+    $py = Join-Path $installDir 'python\python.exe'
+    $how = if ($RemoveData) { 'uninstall_data' } else { 'uninstall' }
+    if (-not (Test-Path -LiteralPath $py)) {
+        Write-IOLog 'The IO Store server was not told: the IO Store Python is missing' 'WARN'
+    } else {
+        $r = Invoke-IONative $py @('-B', '-m', 'iostore_agent.cli', 'goodbye', '--how', $how)
+        $answer = $null
+        try { if ($r.Text -match '(\{.*"result".*\})') { $answer = $Matches[1] | ConvertFrom-Json } } catch { }
+        if ($answer -and $answer.result -in @('told', 'already', 'not_registered')) {
+            Write-IOLog ('IO Store server: {0}' -f $answer.message) 'OK'
+        } elseif ($answer) {
+            Write-IOLog ('The IO Store server was not told: {0}' -f $answer.message) 'WARN'
+        } else {
+            Write-IOLog 'The IO Store server was not told: this IO Store version has no goodbye (older than rc.50)' 'WARN'
+        }
+    }
+} catch {
+    Write-IOLog ('The IO Store server was not told: {0}' -f $_.Exception.Message) 'WARN'
+}
+
 Step 'IO Store app removed from the Start menu, the desktop and sign-in' {
     $py = Join-Path $installDir 'python\python.exe'
     if (Test-Path -LiteralPath $py) { $null = Invoke-IONative $py @('-B', '-m', 'iostore_app.install', 'remove') }

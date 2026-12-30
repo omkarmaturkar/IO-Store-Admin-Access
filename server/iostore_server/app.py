@@ -1847,6 +1847,8 @@ def create_app(cfg, db: Database | None = None, start_workers: bool = True) -> S
     api_agent_heartbeat = agent_handler(heartbeat_work)
     api_agent_inventory = agent_handler(lambda device, data, address: agentapi.inventory(db, device, data))
     api_agent_sizes = agent_handler(lambda device, data, address: appsizes.save(db, device, data))
+    # rc.50: IO Store is being removed from the laptop (Remove-IOStore.ps1 or the package's uninstall)
+    api_agent_goodbye = agent_handler(lambda device, data, address: agentapi.goodbye(db, device, data, address))
     api_agent_events = agent_handler(
         lambda device, data, address: agentapi.agent_events(db, device, data, cfg["org_name"]))
 
@@ -2077,6 +2079,7 @@ def create_app(cfg, db: Database | None = None, start_workers: bool = True) -> S
         Route("/api/agent/heartbeat", api_agent_heartbeat, methods=["POST"]),
         Route("/api/agent/inventory", api_agent_inventory, methods=["POST"]),
         Route("/api/agent/sizes", api_agent_sizes, methods=["POST"]),
+        Route("/api/agent/goodbye", api_agent_goodbye, methods=["POST"]),
         Route("/api/agent/events", api_agent_events, methods=["POST"]),
         Route("/api/agent/store", api_agent_store, methods=["POST"]),
         Route("/api/agent/library", api_agent_library, methods=["POST"]),

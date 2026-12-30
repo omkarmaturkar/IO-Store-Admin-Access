@@ -712,6 +712,13 @@ MIGRATIONS: dict[int, list[str]] = {
         )""",
         "CREATE INDEX ix_join_requests_status ON join_requests(status, seen_utc)",
     ],
+    22: [
+        # how a laptop left the list (agentapi.retire, rc.50): when, and how: it (Remove this laptop in the panel),
+        # script (Remove-IOStore.ps1 told the server before it deleted IO Store), uninstall (the laptop package's
+        # uninstall; the laptop's key is kept, so a new install comes back by itself), uninstall_data (its key too)
+        "ALTER TABLE devices ADD COLUMN removed_utc TEXT",
+        "ALTER TABLE devices ADD COLUMN removed_how TEXT",
+    ],
 }
 
 # migrations that make a table again that other tables refer to: run with foreign key checks off (SQLite's own

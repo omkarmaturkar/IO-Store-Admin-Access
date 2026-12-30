@@ -432,6 +432,8 @@ MIGRATIONS: dict[int, list[str]] = {
             device_id       BIGINT REFERENCES devices(id)
          )""",
          "CREATE INDEX ix_join_requests_status ON join_requests(status, seen_utc)"],
+    22: ["ALTER TABLE devices ADD COLUMN removed_utc TEXT",
+         "ALTER TABLE devices ADD COLUMN removed_how TEXT"],
 }
 
 # the tables in the order a copy fills them (each after the tables it refers to)
